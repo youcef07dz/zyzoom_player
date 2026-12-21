@@ -1,0 +1,158 @@
+package com.example.data.model
+
+import androidx.compose.runtime.Immutable
+
+enum class AspectRatioMode(val label: String) {
+  FIT("Fit"),
+  CROP("Crop"),
+  FILL("Fill"),
+  RATIO_16_9("16:9"),
+  RATIO_4_3("4:3");
+
+  fun next(): AspectRatioMode {
+    val all = entries
+    return all[(ordinal + 1) % all.size]
+  }
+}
+
+enum class SortOrder(val label: String) {
+  NAME("Name"),
+  DATE("Recent"),
+  DURATION("Duration"),
+  SIZE("Size")
+}
+
+enum class ViewMode {
+  LIST,
+  GRID
+}
+
+enum class SubtitleColorPreset(val label: String, val argb: Long) {
+  WHITE("White", 0xFFFFFFFF),
+  CINEMA_YELLOW("Yellow", 0xFFFFE066),
+  ELECTRIC_CYAN("Cyan", 0xFF00E5FF),
+  SOFT_MINT("Mint", 0xFF69F0AE)
+}
+
+enum class SubtitleBackgroundStyle(val label: String) {
+  TRANSLUCENT_PILL("Pill"),
+  SOLID_BOX("Box"),
+  SHADOW_ONLY("Shadow")
+}
+
+@Immutable
+data class SubtitleStylePrefs(
+  val fontSizeSp: Float = 19f,
+  val colorPreset: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+  val backgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.TRANSLUCENT_PILL,
+  val bottomMarginDp: Float = 44f,
+  val syncOffsetMs: Long = 0L,
+  val defaultPlaybackSpeed: Float = 1.0f,
+  val sortOrder: SortOrder = SortOrder.NAME,
+  val viewMode: ViewMode = ViewMode.LIST
+)
+
+sealed interface TranscriptionState {
+  data object Idle : TranscriptionState
+  data class PreparingModel(val videoUri: String, val videoTitle: String) : TranscriptionState
+  data class Transcribing(
+    val videoUri: String,
+    val videoTitle: String,
+    val progress: Float,
+    val stageLabel: String,
+    val latestPhrase: String
+  ) : TranscriptionState
+  data class Completed(
+    val videoUri: String,
+    val videoTitle: String,
+    val trackId: Long,
+    val cueCount: Int
+  ) : TranscriptionState
+  data class Error(
+    val videoUri: String,
+    val videoTitle: String,
+    val message: String
+  ) : TranscriptionState
+}
+
+@Immutable
+data class FolderBrowserItem(
+  val uri: String,
+  val name: String,
+  val isRootLink: Boolean,
+  val videoCount: Int,
+  val subfolderCount: Int,
+  val totalSizeBytes: Long,
+  val subtitledCount: Int,
+  val lastScannedMs: Long,
+  val previewVideoUri: String? = null
+)
+
+@Immutable
+data class VideoBrowserItem(
+  val uri: String,
+  val parentFolderUri: String,
+  val rootTreeUri: String?,
+  val title: String,
+  val extension: String,
+  val durationMs: Long,
+  val sizeBytes: Long,
+  val width: Int,
+  val height: Int,
+  val lastPositionMs: Long,
+  val lastPlayedMs: Long,
+  val lastModifiedMs: Long,
+  val activeSubtitleTrackId: Long?,
+  val subtitleTrackCount: Int
+) {
+  val resumeProgress: Float
+    get() = if (durationMs > 0 && lastPositionMs > 0) {
+      (lastPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+  val hasSubtitles: Boolean
+    get() = subtitleTrackCount > 0
+
+  val resolutionLabel: String
+    get() = when {
+      width >= 3800 || height >= 2100 -> "4K"
+      width >= 1900 || height >= 1050 -> "1080p"
+      width >= 1200 || height >= 700 -> "720p"
+      height >= 450 -> "${height}p"
+      else -> extension.uppercase()
+    }
+}
+
+@Immutable
+data class SubtitleTrackOverview(
+  val trackId: Long,
+  val videoUri: String,
+  val videoTitle: String,
+  val videoDurationMs: Long,
+  val label: String,
+  val languageCode: String,
+  val source: String,
+  val cueCount: Int,
+  val createdAtMs: Long,
+  val sampleText: String
+)
+
+@Immutable
+data class TimedCue(
+  val index: Int,
+  val startMs: Long,
+  val endMs: Long,
+  val text: String
+)
+
+data class FolderContents(
+  val subfolders: List<FolderBrowserItem>,
+  val videos: List<VideoBrowserItem>
+)
+
+data class WordToken(
+  val word: String,
+  val startSec: Double,
+  val endSec: Double,
+  val confidence: Double
+)

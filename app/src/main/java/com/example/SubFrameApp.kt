@@ -1,0 +1,47 @@
+package com.example
+
+import android.app.Application
+import com.example.data.db.SubFrameDatabase
+import com.example.data.media.ThumbnailLoader
+import com.example.data.prefs.PreferencesRepository
+import com.example.data.repository.MediaLibraryRepository
+import com.example.data.repository.SubtitleRepository
+import com.example.data.subtitle.OfflineSttEngine
+
+class SubFrameApp : Application() {
+  lateinit var database: SubFrameDatabase
+    private set
+  lateinit var preferencesRepository: PreferencesRepository
+    private set
+  lateinit var mediaLibraryRepository: MediaLibraryRepository
+    private set
+  lateinit var subtitleRepository: SubtitleRepository
+    private set
+  lateinit var offlineSttEngine: OfflineSttEngine
+    private set
+  lateinit var thumbnailLoader: ThumbnailLoader
+    private set
+
+  override fun onCreate() {
+    super.onCreate()
+    database = SubFrameDatabase.getInstance(this)
+    preferencesRepository = PreferencesRepository(this)
+    mediaLibraryRepository = MediaLibraryRepository(
+      context = this,
+      folderDao = database.linkedFolderDao(),
+      videoMetaDao = database.videoMetaDao(),
+      subtitleDao = database.subtitleDao()
+    )
+    subtitleRepository = SubtitleRepository(
+      context = this,
+      subtitleDao = database.subtitleDao(),
+      videoMetaDao = database.videoMetaDao()
+    )
+    offlineSttEngine = OfflineSttEngine(
+      context = this,
+      subtitleRepository = subtitleRepository,
+      mediaLibraryRepository = mediaLibraryRepository
+    )
+    thumbnailLoader = ThumbnailLoader(this)
+  }
+}

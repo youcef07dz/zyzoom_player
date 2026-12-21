@@ -1,0 +1,6 @@
+{
+  "name": "SubFrame",
+  "description": "Offline MX-style video player with folder browser, swipe gestures, and one-tap bundled Vosk English subtitle generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

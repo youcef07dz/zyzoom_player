@@ -1,0 +1,125 @@
+name: Build ARM64 APK & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.0.0). Leave empty for auto tag."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-arm64-apk:
+    name: Build arm64-v8a APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Prepare signing keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+            echo "KEYSTORE_PATH=${{ github.workspace }}/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "build_mode=release" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=:app:assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_glob=app/build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
+          else
+            if [ -f "debug.keystore.base64" ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "build_mode=debug" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_glob=app/build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build SubFrame ARMv8 (arm64-v8a) APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew ${{ steps.signing.outputs.gradle_task }} -PtargetAbi=arm64-v8a --no-daemon --stacktrace
+
+      - name: Resolve release tag and stage APK
+        id: release_meta
+        run: |
+          mkdir -p dist
+          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v1.0.0-build.${{ github.run_number }}"
+          fi
+          SRC_APK=$(ls ${{ steps.signing.outputs.apk_glob }} | head -n 1)
+          OUT_NAME="SubFrame-${TAG}-arm64-v8a.apk"
+          cp "$SRC_APK" "dist/$OUT_NAME"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_path=dist/$OUT_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/$OUT_NAME"
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.release_meta.outputs.apk_name }}
+          path: ${{ steps.release_meta.outputs.apk_path }}
+          retention-days: 30
+
+      - name: Publish GitHub Release with downloadable APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: "SubFrame ${{ steps.release_meta.outputs.tag }} (ARMv8 / arm64-v8a)"
+          make_latest: "true"
+          files: ${{ steps.release_meta.outputs.apk_path }}
+          body: |
+            ## SubFrame — Offline Video Player & Subtitle Generator
+
+            Download **`${{ steps.release_meta.outputs.apk_name }}`** below and install it on any 64-bit ARMv8 (`arm64-v8a`) Android device (Android 7.0+).
+
+            - **Build mode**: `${{ steps.signing.outputs.build_mode }}`
+            - **ABI**: `arm64-v8a` (ARMv8 64-bit)
+            - **Bundled STT model**: Vosk small English (`vosk-model-small-en-us-0.15`, works 100% offline)

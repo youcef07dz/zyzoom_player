@@ -1,0 +1,241 @@
+package com.example.ui.player
+
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.db.SubtitleTrackEntity
+import com.example.data.model.SubtitleBackgroundStyle
+import com.example.data.model.SubtitleColorPreset
+import com.example.data.model.SubtitleStylePrefs
+import com.example.data.model.TimedCue
+import com.example.data.model.TranscriptionState
+import com.example.data.prefs.PreferencesRepository
+import com.example.data.repository.MediaLibraryRepository
+import com.example.data.repository.SubtitleRepository
+import com.example.data.subtitle.OfflineSttEngine
+import com.example.ui.library.PendingSrtExport
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class PlayerUiState(
+  val videoUri: String = "",
+  val videoTitle: String = "",
+  val initialPositionMs: Long = 0L,
+  val tracks: List<SubtitleTrackEntity> = emptyList(),
+  val activeTrackId: Long? = null,
+  val cues: List<TimedCue> = emptyList(),
+  val prefs: SubtitleStylePrefs = SubtitleStylePrefs(),
+  val transcriptionState: TranscriptionState = TranscriptionState.Idle
+) {
+  val isTranscribingThisVideo: Boolean
+    get() = when (transcriptionState) {
+      is TranscriptionState.PreparingModel -> transcriptionState.videoUri == videoUri
+      is TranscriptionState.Transcribing -> transcriptionState.videoUri == videoUri
+      else -> false
+    }
+}
+
+sealed interface PlayerEvent {
+  data class ShowToast(val message: String) : PlayerEvent
+  data class LaunchCreateSrt(val export: PendingSrtExport) : PlayerEvent
+  data class LaunchShareIntent(val intent: Intent) : PlayerEvent
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlayerViewModel(
+  private val videoUri: String,
+  private val initialTitle: String,
+  private val mediaRepo: MediaLibraryRepository,
+  private val subtitleRepo: SubtitleRepository,
+  private val prefsRepo: PreferencesRepository,
+  private val sttEngine: OfflineSttEngine
+) : ViewModel() {
+
+  private val _initialPositionMs = MutableStateFlow(0L)
+  private val _videoTitle = MutableStateFlow(initialTitle)
+  private val _pendingExport = MutableStateFlow<PendingSrtExport?>(null)
+  val pendingExport: StateFlow<PendingSrtExport?> = _pendingExport.asStateFlow()
+
+  private val _events = MutableSharedFlow<PlayerEvent>()
+  val events = _events.asSharedFlow()
+
+  init {
+    viewModelScope.launch {
+      val meta = mediaRepo.getVideoMeta(videoUri) ?: run {
+        mediaRepo.registerExternalVideo(Uri.parse(videoUri))
+        mediaRepo.getVideoMeta(videoUri)
+      }
+      if (meta != null) {
+        if (meta.title.isNotBlank()) _videoTitle.value = meta.title
+        // Resume if not within last 5 seconds of end
+        val resumePos = if (meta.durationMs > 10_000L && meta.lastPositionMs > meta.durationMs - 5_000L) {
+          0L
+        } else {
+          meta.lastPositionMs
+        }
+        _initialPositionMs.value = resumePos
+      }
+    }
+  }
+
+  private val activeTrackIdFlow = mediaRepo.observeVideoMeta(videoUri)
+
+  private val activeCuesFlow = activeTrackIdFlow.flatMapLatest { meta ->
+    val trackId = meta?.activeSubtitleTrackId
+    if (trackId != null) subtitleRepo.observeCues(trackId) else flowOf(emptyList())
+  }
+
+  val uiState: StateFlow<PlayerUiState> = combine(
+    combine(_videoTitle, _initialPositionMs) { title, pos -> title to pos },
+    combine(activeTrackIdFlow, subtitleRepo.observeTracksForVideo(videoUri)) { meta, tracks -> meta to tracks },
+    activeCuesFlow,
+    prefsRepo.prefsFlow,
+    sttEngine.state
+  ) { titlePos, metaTracks, cues, prefs, sttState ->
+    val (title, initPos) = titlePos
+    val (meta, tracks) = metaTracks
+    val activeId = meta?.activeSubtitleTrackId?.takeIf { id -> tracks.any { it.id == id } }
+    PlayerUiState(
+      videoUri = videoUri,
+      videoTitle = title,
+      initialPositionMs = initPos,
+      tracks = tracks,
+      activeTrackId = activeId,
+      cues = if (activeId != null) cues else emptyList(),
+      prefs = prefs,
+      transcriptionState = sttState
+    )
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5_000),
+    initialValue = PlayerUiState(videoUri = videoUri, videoTitle = initialTitle)
+  )
+
+  fun saveProgress(positionMs: Long, durationMs: Long) {
+    viewModelScope.launch {
+      mediaRepo.updatePlaybackProgress(videoUri, positionMs, durationMs)
+    }
+  }
+
+  fun generateEnglishSubtitles() {
+    sttEngine.startEnglishTranscription(videoUri, _videoTitle.value)
+  }
+
+  fun cancelTranscription() {
+    sttEngine.cancel()
+  }
+
+  fun dismissTranscriptionState() {
+    sttEngine.clearTerminalState()
+  }
+
+  fun selectTrack(trackId: Long?) {
+    viewModelScope.launch {
+      mediaRepo.setActiveSubtitleTrack(videoUri, trackId)
+    }
+  }
+
+  fun importSrt(uri: Uri, displayName: String) {
+    viewModelScope.launch {
+      subtitleRepo.importSrtFromUri(videoUri, uri, displayName)
+        .onSuccess { _events.emit(PlayerEvent.ShowToast("Subtitle file imported")) }
+        .onFailure { _events.emit(PlayerEvent.ShowToast(it.message ?: "Failed to import SRT")) }
+    }
+  }
+
+  fun deleteTrack(trackId: Long) {
+    viewModelScope.launch {
+      subtitleRepo.deleteTrack(trackId, videoUri)
+      _events.emit(PlayerEvent.ShowToast("Subtitle track deleted"))
+    }
+  }
+
+  fun requestExportSrt(trackId: Long) {
+    viewModelScope.launch {
+      val offset = uiState.value.prefs.syncOffsetMs
+      runCatching { subtitleRepo.buildSrtString(trackId, offset) }
+        .onSuccess { (fileName, _) ->
+          val export = PendingSrtExport(trackId, fileName, offset)
+          _pendingExport.value = export
+          _events.emit(PlayerEvent.LaunchCreateSrt(export))
+        }
+        .onFailure { _events.emit(PlayerEvent.ShowToast("Could not prepare SRT export")) }
+    }
+  }
+
+  fun completeExportSrt(targetUri: Uri) {
+    val export = _pendingExport.value ?: return
+    _pendingExport.value = null
+    viewModelScope.launch {
+      subtitleRepo.writeSrtToUri(export.trackId, targetUri, export.offsetMs)
+        .onSuccess { name -> _events.emit(PlayerEvent.ShowToast("Saved $name")) }
+        .onFailure { _events.emit(PlayerEvent.ShowToast(it.message ?: "Export failed")) }
+    }
+  }
+
+  fun shareTrackSrt(trackId: Long) {
+    viewModelScope.launch {
+      val offset = uiState.value.prefs.syncOffsetMs
+      subtitleRepo.createShareIntent(trackId, offset)
+        .onSuccess { intent -> _events.emit(PlayerEvent.LaunchShareIntent(intent)) }
+        .onFailure { _events.emit(PlayerEvent.ShowToast(it.message ?: "Share failed")) }
+    }
+  }
+
+  fun adjustSyncOffset(deltaMs: Long) {
+    viewModelScope.launch {
+      val next = (uiState.value.prefs.syncOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
+      prefsRepo.updateSyncOffset(next)
+    }
+  }
+
+  fun resetSyncOffset() {
+    viewModelScope.launch { prefsRepo.updateSyncOffset(0L) }
+  }
+
+  fun updateFontSize(sizeSp: Float) {
+    viewModelScope.launch { prefsRepo.updateFontSize(sizeSp) }
+  }
+
+  fun updateColorPreset(preset: SubtitleColorPreset) {
+    viewModelScope.launch { prefsRepo.updateColorPreset(preset) }
+  }
+
+  fun updateBackgroundStyle(style: SubtitleBackgroundStyle) {
+    viewModelScope.launch { prefsRepo.updateBackgroundStyle(style) }
+  }
+
+  fun updateBottomMargin(marginDp: Float) {
+    viewModelScope.launch { prefsRepo.updateBottomMargin(marginDp) }
+  }
+
+  fun updatePlaybackSpeed(speed: Float) {
+    viewModelScope.launch { prefsRepo.updatePlaybackSpeed(speed) }
+  }
+
+  class Factory(
+    private val videoUri: String,
+    private val initialTitle: String,
+    private val mediaRepo: MediaLibraryRepository,
+    private val subtitleRepo: SubtitleRepository,
+    private val prefsRepo: PreferencesRepository,
+    private val sttEngine: OfflineSttEngine
+  ) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      return PlayerViewModel(videoUri, initialTitle, mediaRepo, subtitleRepo, prefsRepo, sttEngine) as T
+    }
+  }
+}
