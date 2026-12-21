@@ -47,9 +47,21 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Ensure Gradle wrapper is executable
-        run: chmod +x ./gradlew
+      - name: Resolve Gradle executable
+        id: gradle_cmd
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using Gradle wrapper: ./gradlew"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+            echo "gradlew not present in repo; using system Gradle from setup-gradle"
+            gradle --version
+          fi
 
       - name: Prepare signing keystore
         id: signing
@@ -87,7 +99,7 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew ${{ steps.signing.outputs.gradle_task }} -PtargetAbi=arm64-v8a --no-daemon --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} ${{ steps.signing.outputs.gradle_task }} -PtargetAbi=arm64-v8a --no-daemon --stacktrace
 
       - name: Resolve release tag and stage APK
         id: release_meta
