@@ -39,13 +39,13 @@
 
 | APK File | Best For (Plain English) | File Size | Download |
 | :--- | :--- | :---: | :---: |
-| **`SubFrame-arm64-v8a.apk`** ⭐ **Recommended** | Almost all modern Android phones & tablets (Samsung, Xiaomi, Pixel, OnePlus, Oppo, Realme, etc.) | Smaller & Faster | [**⬇️ Direct Download**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-arm64-v8a.apk) |
-| **`SubFrame-universal.apk`** | **Safe fallback** — works on *every* Android phone, tablet, or emulator if you have no idea what device type you have | Largest | [**⬇️ Direct Download**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-universal.apk) |
-| **`SubFrame-armeabi-v7a.apk`** | Very old or budget 32-bit Android phones (typically made before 2018) | Small | [**⬇️ Direct Download**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-armeabi-v7a.apk) |
-| **`SubFrame-x86_64.apk`** | Android emulators on PC/Mac, Chromebooks, and Intel-based tablets | Medium | [**⬇️ Direct Download**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-x86_64.apk) |
+| **`SubFrame-arm64-v8a.apk`** ⭐ **Recommended** | Almost all modern Android phones & tablets (Samsung, Xiaomi, Pixel, OnePlus, Oppo, Realme, etc.) | Smaller & Faster | [**⬇️ Direct Download**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-arm64-v8a.apk) |
+| **`SubFrame-universal.apk`** | **Safe fallback** — works on *every* Android phone, tablet, or emulator if you have no idea what device type you have | Largest | [**⬇️ Direct Download**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-universal.apk) |
+| **`SubFrame-armeabi-v7a.apk`** | Very old or budget 32-bit Android phones (typically made before 2018) | Small | [**⬇️ Direct Download**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-armeabi-v7a.apk) |
+| **`SubFrame-x86_64.apk`** | Android emulators on PC/Mac, Chromebooks, and Intel-based tablets | Medium | [**⬇️ Direct Download**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-x86_64.apk) |
 
 <p align="center">
-  <a href="https://github.com/OWNER/REPO/releases/latest"><strong>📦 View All Versions on GitHub Releases</strong></a>
+  <a href="https://github.com/youcef07dz/zyzoom_player/releases/latest"><strong>📦 View All Versions on GitHub Releases</strong></a>
 </p>
 
 > ℹ️ **Note for repository owner:** After pushing to GitHub, replace `OWNER/REPO` in the links above with your `username/repository` name so every download button works with one click.
@@ -120,13 +120,13 @@ The GitHub Actions workflow at `.github/workflows/android-arm64-release.yml` aut
 
 | ملف التطبيق (APK) | مناسب لـ (بأسلوب بسيط) | الحجم والسرعة | رابط التحميل |
 | :--- | :--- | :---: | :---: |
-| **`SubFrame-arm64-v8a.apk`** ⭐ **موصى به** | أغلب هواتف وأجهزة أندرويد الحديثة (سامسونج، شاومي، بيكسل، ون بلس، أوبو، ريلمي...) | أصغر وأسرع | [**⬇️ تحميل مباشر**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-arm64-v8a.apk) |
-| **`SubFrame-universal.apk`** | **خيار آمن للجميع** — يعمل على *كل* أجهزة أندرويد إذا لم تكن تعرف نوع جهازك | الأكبر حجماً | [**⬇️ تحميل مباشر**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-universal.apk) |
-| **`SubFrame-armeabi-v7a.apk`** | الهواتف القديمة جداً أو الاقتصادية (غالباً قبل عام 2018) | صغير | [**⬇️ تحميل مباشر**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-armeabi-v7a.apk) |
-| **`SubFrame-x86_64.apk`** | المحاكيات على الكمبيوتر، وأجهزة كروم بوك (Chromebook)، والتابلت بمعالج Intel | متوسط | [**⬇️ تحميل مباشر**](https://github.com/OWNER/REPO/releases/latest/download/SubFrame-x86_64.apk) |
+| **`SubFrame-arm64-v8a.apk`** ⭐ **موصى به** | أغلب هواتف وأجهزة أندرويد الحديثة (سامسونج، شاومي، بيكسل، ون بلس، أوبو، ريلمي...) | أصغر وأسرع | [**⬇️ تحميل مباشر**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-arm64-v8a.apk) |
+| **`SubFrame-universal.apk`** | **خيار آمن للجميع** — يعمل على *كل* أجهزة أندرويد إذا لم تكن تعرف نوع جهازك | الأكبر حجماً | [**⬇️ تحميل مباشر**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-universal.apk) |
+| **`SubFrame-armeabi-v7a.apk`** | الهواتف القديمة جداً أو الاقتصادية (غالباً قبل عام 2018) | صغير | [**⬇️ تحميل مباشر**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-armeabi-v7a.apk) |
+| **`SubFrame-x86_64.apk`** | المحاكيات على الكمبيوتر، وأجهزة كروم بوك (Chromebook)، والتابلت بمعالج Intel | متوسط | [**⬇️ تحميل مباشر**](https://github.com/youcef07dz/zyzoom_player/releases/latest/download/SubFrame-x86_64.apk) |
 
 <p align="center">
-  <a href="https://github.com/OWNER/REPO/releases/latest"><strong>📦 عرض جميع الإصدارات على GitHub</strong></a>
+  <a href="https://github.com/youcef07dz/zyzoom_player/releases/latest"><strong>📦 عرض جميع الإصدارات على GitHub</strong></a>
 </p>
 
 > ℹ️ **ملاحظة لصاحب المستودع:** بعد رفع المشروع على GitHub، استبدل `OWNER/REPO` في الروابط أعلاه باسم حسابك والمستودع لتعمل أزرار التحميل المباشر بنقرة واحدة.
