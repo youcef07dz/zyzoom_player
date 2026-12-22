@@ -48,7 +48,6 @@
   <a href="https://github.com/youcef07dz/zyzoom_player/releases/latest"><strong>📦 View All Versions on GitHub Releases</strong></a>
 </p>
 
-> ℹ️ **Note for repository owner:** After pushing to GitHub, replace `OWNER/REPO` in the links above with your `username/repository` name so every download button works with one click.
 
 ---
 
@@ -128,8 +127,6 @@ The GitHub Actions workflow at `.github/workflows/android-arm64-release.yml` aut
 <p align="center">
   <a href="https://github.com/youcef07dz/zyzoom_player/releases/latest"><strong>📦 عرض جميع الإصدارات على GitHub</strong></a>
 </p>
-
-> ℹ️ **ملاحظة لصاحب المستودع:** بعد رفع المشروع على GitHub، استبدل `OWNER/REPO` في الروابط أعلاه باسم حسابك والمستودع لتعمل أزرار التحميل المباشر بنقرة واحدة.
 
 ---
 
