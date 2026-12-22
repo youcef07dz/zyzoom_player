@@ -58,4 +58,13 @@
     <string name="cd_subtitles">Subtitle settings</string>
     <string name="cd_empty_cinema">Cinema waveform transforming into subtitle bars</string>
     <string name="title_offline_languages">Offline Languages</string>
+    <string name="title_settings">Settings</string>
+    <string name="notif_channel_playback">Background Playback</string>
+    <string name="notif_channel_playback_desc">Controls for playing video audio in the background</string>
+    <string name="notif_playing_bg">Playing in background</string>
+    <string name="notif_paused_bg">Paused</string>
+    <string name="title_audio_tracks">Audio &amp; Tracks</string>
+    <string name="title_pin_lock">Private Folder Lock</string>
+    <string name="label_lock_folder">Lock folder</string>
+    <string name="label_unlock_folder">Unlock folder</string>
 </resources>
