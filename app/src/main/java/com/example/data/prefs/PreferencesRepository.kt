@@ -32,6 +32,8 @@ class PreferencesRepository(private val context: Context) {
     val SORT_DIRECTION = stringPreferencesKey("sort_direction")
     val VIEW_MODE = stringPreferencesKey("view_mode")
     val LIBRARY_DISPLAY_MODE = stringPreferencesKey("library_display_mode")
+    val SELECTED_STT_LANGUAGE_CODE = stringPreferencesKey("selected_stt_language_code")
+    val SELECTED_TRANSLATE_LANGUAGE_CODE = stringPreferencesKey("selected_translate_language_code")
   }
 
   val prefsFlow: Flow<SubtitleStylePrefs> = context.subFrameDataStore.data.map { prefs ->
@@ -54,7 +56,9 @@ class PreferencesRepository(private val context: Context) {
         ?: ViewMode.LIST,
       libraryDisplayMode = prefs[Keys.LIBRARY_DISPLAY_MODE]
         ?.let { runCatching { LibraryDisplayMode.valueOf(it) }.getOrNull() }
-        ?: LibraryDisplayMode.FOLDERS
+        ?: LibraryDisplayMode.FOLDERS,
+      selectedSttLanguageCode = prefs[Keys.SELECTED_STT_LANGUAGE_CODE] ?: "en",
+      selectedTranslateLanguageCode = prefs[Keys.SELECTED_TRANSLATE_LANGUAGE_CODE] ?: "ar"
     )
   }
 
@@ -96,5 +100,13 @@ class PreferencesRepository(private val context: Context) {
 
   suspend fun updateLibraryDisplayMode(mode: LibraryDisplayMode) {
     context.subFrameDataStore.edit { it[Keys.LIBRARY_DISPLAY_MODE] = mode.name }
+  }
+
+  suspend fun updateSelectedSttLanguage(languageCode: String) {
+    context.subFrameDataStore.edit { it[Keys.SELECTED_STT_LANGUAGE_CODE] = languageCode }
+  }
+
+  suspend fun updateSelectedTranslateLanguage(languageCode: String) {
+    context.subFrameDataStore.edit { it[Keys.SELECTED_TRANSLATE_LANGUAGE_CODE] = languageCode }
   }
 }

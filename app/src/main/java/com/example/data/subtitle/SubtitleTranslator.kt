@@ -6,12 +6,11 @@ import com.example.data.model.TimedCue
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
 import com.google.android.gms.tasks.Task
-import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -28,21 +27,39 @@ import kotlin.coroutines.resumeWithException
 
 sealed interface TranslationState {
   data object Idle : TranslationState
-  data class DownloadingModel(val videoUri: String) : TranslationState
+  data class DownloadingModel(
+    val videoUri: String,
+    val targetLanguageCode: String = "ar",
+    val targetLanguageLabel: String = "Arabic"
+  ) : TranslationState
   data class Translating(
     val videoUri: String,
     val done: Int,
-    val total: Int
+    val total: Int,
+    val targetLanguageCode: String = "ar",
+    val targetLanguageLabel: String = "Arabic"
   ) : TranslationState {
     val progress: Float get() = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
   }
-  data class Completed(val videoUri: String, val trackId: Long, val cueCount: Int) : TranslationState
-  data class Error(val videoUri: String, val message: String) : TranslationState
+  data class Completed(
+    val videoUri: String,
+    val trackId: Long,
+    val cueCount: Int,
+    val targetLanguageCode: String = "ar",
+    val targetLanguageLabel: String = "Arabic"
+  ) : TranslationState
+  data class Error(
+    val videoUri: String,
+    val message: String,
+    val targetLanguageCode: String = "ar",
+    val targetLanguageLabel: String = "Arabic"
+  ) : TranslationState
 }
 
 class SubtitleTranslator(
   private val subtitleRepository: SubtitleRepository,
-  private val mediaLibraryRepository: MediaLibraryRepository
+  private val mediaLibraryRepository: MediaLibraryRepository,
+  private val translationModelManager: TranslationModelManager
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val _state = MutableStateFlow<TranslationState>(TranslationState.Idle)
@@ -50,33 +67,79 @@ class SubtitleTranslator(
 
   private var activeJob: Job? = null
 
-  fun translateTrackToArabic(videoUri: String, sourceTrackId: Long) {
+  fun translateTrack(
+    videoUri: String,
+    sourceTrackId: Long,
+    sourceLanguageCode: String,
+    targetLanguageCode: String
+  ) {
     activeJob?.cancel()
-    activeJob = scope.launch {
+    val sourceLang = TranslationLanguageCatalog.findByCode(sourceLanguageCode)
+    val targetLang = TranslationLanguageCatalog.findByCode(targetLanguageCode)
+
+    var launchedJob: Job? = null
+    launchedJob = scope.launch(start = CoroutineStart.LAZY) {
+      if (sourceLang.code == targetLang.code) {
+        if (activeJob === launchedJob) {
+          _state.value = TranslationState.Error(
+            videoUri = videoUri,
+            message = "Source and target languages are both ${targetLang.displayName}. Choose another language.",
+            targetLanguageCode = targetLang.code,
+            targetLanguageLabel = targetLang.displayName
+          )
+          activeJob = null
+        }
+        return@launch
+      }
+
+      // Enforce manual model download: never auto-download during translation
+      val hasSource = translationModelManager.isModelDownloaded(sourceLang.code)
+      val hasTarget = translationModelManager.isModelDownloaded(targetLang.code)
+      if (!hasSource || !hasTarget) {
+        val missing = buildList {
+          if (!hasSource) add(sourceLang.displayName)
+          if (!hasTarget) add(targetLang.displayName)
+        }.joinToString(" & ")
+        if (activeJob === launchedJob) {
+          _state.value = TranslationState.Error(
+            videoUri = videoUri,
+            message = "Download $missing in Languages → Translate first.",
+            targetLanguageCode = targetLang.code,
+            targetLanguageLabel = targetLang.displayName
+          )
+          activeJob = null
+        }
+        return@launch
+      }
+
       val options = TranslatorOptions.Builder()
-        .setSourceLanguage(TranslateLanguage.ENGLISH)
-        .setTargetLanguage(TranslateLanguage.ARABIC)
+        .setSourceLanguage(sourceLang.mlKitCode)
+        .setTargetLanguage(targetLang.mlKitCode)
         .build()
       val translator = Translation.getClient(options)
 
       try {
         val sourceCues = subtitleRepository.observeCues(sourceTrackId).first()
         if (sourceCues.isEmpty()) {
-          throw IOException("No English subtitle cues found to translate.")
+          throw IOException("No subtitle cues found to translate.")
         }
-
-        _state.value = TranslationState.DownloadingModel(videoUri)
-        val conditions = DownloadConditions.Builder().build()
-        translator.downloadModelIfNeeded(conditions).awaitResult()
 
         val translatedEntities = ArrayList<SubtitleCueEntity>(sourceCues.size)
         val total = sourceCues.size
-        _state.value = TranslationState.Translating(videoUri, 0, total)
+        if (activeJob === launchedJob) {
+          _state.value = TranslationState.Translating(
+            videoUri = videoUri,
+            done = 0,
+            total = total,
+            targetLanguageCode = targetLang.code,
+            targetLanguageLabel = targetLang.displayName
+          )
+        }
 
         for ((idx, cue: TimedCue) in sourceCues.withIndex()) {
           coroutineContext.ensureActive()
           val normalizedInput = cue.text.replace('\n', ' ').trim()
-          val arabicText = if (normalizedInput.isEmpty()) {
+          val translatedText = if (normalizedInput.isEmpty()) {
             ""
           } else {
             translator.translate(normalizedInput).awaitResult().trim()
@@ -87,41 +150,65 @@ class SubtitleTranslator(
               cueIndex = idx,
               startMs = cue.startMs,
               endMs = cue.endMs,
-              text = arabicText.ifBlank { cue.text }
+              text = translatedText.ifBlank { cue.text }
             )
           )
-          if (idx % 3 == 0 || idx == total - 1) {
-            _state.value = TranslationState.Translating(videoUri, idx + 1, total)
+          if ((idx % 3 == 0 || idx == total - 1) && activeJob === launchedJob) {
+            _state.value = TranslationState.Translating(
+              videoUri = videoUri,
+              done = idx + 1,
+              total = total,
+              targetLanguageCode = targetLang.code,
+              targetLanguageLabel = targetLang.displayName
+            )
           }
         }
 
         val sample = translatedEntities.take(2).joinToString(" ") { it.text }.take(120)
         val newTrackId = subtitleRepository.saveGeneratedTrack(
           videoUri = videoUri,
-          label = "Arabic (العربية)",
-          languageCode = "ar",
-          source = SubtitleTrackEntity.SOURCE_TRANSLATED_AR,
+          label = "${targetLang.displayName} (${targetLang.nativeName})",
+          languageCode = targetLang.code,
+          source = SubtitleTrackEntity.translatedSourceFor(targetLang.code),
           cues = translatedEntities,
           sampleText = sample,
           replaceSameSource = true
         )
         mediaLibraryRepository.setActiveSubtitleTrack(videoUri, newTrackId)
 
-        _state.value = TranslationState.Completed(
-          videoUri = videoUri,
-          trackId = newTrackId,
-          cueCount = translatedEntities.size
-        )
+        if (activeJob === launchedJob) {
+          _state.value = TranslationState.Completed(
+            videoUri = videoUri,
+            trackId = newTrackId,
+            cueCount = translatedEntities.size,
+            targetLanguageCode = targetLang.code,
+            targetLanguageLabel = targetLang.displayName
+          )
+        }
       } catch (_: CancellationException) {
-        _state.value = TranslationState.Idle
+        if (activeJob === launchedJob) {
+          _state.value = TranslationState.Idle
+        }
       } catch (t: Throwable) {
-        val msg = t.message?.takeIf { it.isNotBlank() }
-          ?: "Unable to translate subtitles. Check internet for first-time Arabic model download."
-        _state.value = TranslationState.Error(videoUri, msg)
+        if (activeJob === launchedJob) {
+          val msg = t.message?.takeIf { it.isNotBlank() }
+            ?: "Unable to translate subtitles to ${targetLang.displayName}."
+          _state.value = TranslationState.Error(
+            videoUri = videoUri,
+            message = msg,
+            targetLanguageCode = targetLang.code,
+            targetLanguageLabel = targetLang.displayName
+          )
+        }
       } finally {
         runCatching { translator.close() }
+        if (activeJob === launchedJob) {
+          activeJob = null
+        }
       }
     }
+    activeJob = launchedJob
+    launchedJob.start()
   }
 
   fun cancel() {

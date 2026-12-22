@@ -1,0 +1,131 @@
+package com.example.ui.player
+
+import androidx.compose.runtime.Immutable
+import com.example.data.model.AspectRatioMode
+import com.example.util.Formatters
+import kotlin.math.roundToInt
+
+/**
+ * Explicit playback lifecycle derived from ExoPlayer state callbacks.
+ */
+enum class PlaybackPhase {
+  PREPARING,
+  PLAYING,
+  PAUSED,
+  BUFFERING,
+  ENDED;
+
+  val isPlaying: Boolean get() = this == PLAYING
+  val isBuffering: Boolean get() = this == BUFFERING
+}
+
+/**
+ * Mutually exclusive player chrome visibility/lock state.
+ * Makes impossible states like `isLocked && controlsVisible` unrepresentable.
+ */
+@Immutable
+sealed interface PlayerChromeState {
+  data object Hidden : PlayerChromeState
+  data object ControlsVisible : PlayerChromeState
+  data class Locked(val showUnlockButton: Boolean = true) : PlayerChromeState
+
+  val isLocked: Boolean get() = this is Locked
+  val areControlsVisible: Boolean get() = this is ControlsVisible
+
+  fun toggleOnTap(): PlayerChromeState = when (this) {
+    Hidden -> ControlsVisible
+    ControlsVisible -> Hidden
+    is Locked -> Locked(showUnlockButton = !showUnlockButton)
+  }
+
+  fun lock(): PlayerChromeState = Locked(showUnlockButton = true)
+  fun unlock(): PlayerChromeState = ControlsVisible
+  fun autoHide(): PlayerChromeState = when (this) {
+    ControlsVisible -> Hidden
+    Hidden -> Hidden
+    is Locked -> this
+  }
+}
+
+/**
+ * Mutually exclusive modal bottom sheets inside PlayerScreen.
+ * Prevents stacking Subtitles and Speed sheets or leaving sheets open while locked.
+ */
+@Immutable
+sealed interface PlayerSheetState {
+  data object None : PlayerSheetState
+  data object Subtitles : PlayerSheetState
+  data object Speed : PlayerSheetState
+}
+
+/**
+ * Explicit transient HUD overlay state.
+ * Every variant carries only its valid payload and knows whether auto-dismiss should run.
+ */
+@Immutable
+sealed interface GestureHudState {
+  data object Hidden : GestureHudState
+
+  data class Brightness(
+    val level: Float,
+    override val isDragging: Boolean
+  ) : GestureHudState {
+    val label: String get() = "${(level * 100f).roundToInt()}%"
+  }
+
+  data class Volume(
+    val level: Float,
+    override val isDragging: Boolean
+  ) : GestureHudState {
+    val label: String get() = "${(level * 100f).roundToInt()}%"
+  }
+
+  data class Seek(
+    val deltaMs: Long,
+    val targetMs: Long,
+    val durationMs: Long,
+    override val isDragging: Boolean
+  ) : GestureHudState {
+    val label: String
+      get() = "${Formatters.formatDelta(deltaMs)}   ${Formatters.formatDuration(targetMs)} / ${Formatters.formatDuration(durationMs)}"
+  }
+
+  data class Skip(val forward: Boolean, val eventSeq: Long) : GestureHudState {
+    val label: String get() = if (forward) "+10s" else "−10s"
+  }
+
+  data class AspectRatio(val mode: AspectRatioMode, val eventSeq: Long) : GestureHudState {
+    val label: String get() = "Aspect: ${mode.label}"
+  }
+
+  val isDragging: Boolean get() = false
+
+  val shouldAutoDismiss: Boolean
+    get() = this != Hidden && !isDragging
+
+  fun settled(): GestureHudState = when (this) {
+    is Brightness -> copy(isDragging = false)
+    is Volume -> copy(isDragging = false)
+    is Seek -> copy(isDragging = false)
+    Hidden, is Skip, is AspectRatio -> this
+  }
+}
+
+/**
+ * Explicit drag state for the video timeline scrubber.
+ */
+@Immutable
+sealed interface ScrubberState {
+  data object Idle : ScrubberState
+  data class Dragging(val fraction: Float) : ScrubberState
+}
+
+/**
+ * Explicit active pointer gesture mode while handling touch events on the player canvas.
+ */
+sealed interface ActiveTouchGesture {
+  data object None : ActiveTouchGesture
+  data class Seek(val startMs: Long, var pendingMs: Long) : ActiveTouchGesture
+  data class Volume(val startVolume: Int) : ActiveTouchGesture
+  data class Brightness(val startLevel: Float) : ActiveTouchGesture
+}

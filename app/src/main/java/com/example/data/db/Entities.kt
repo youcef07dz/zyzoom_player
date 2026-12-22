@@ -56,6 +56,16 @@ data class SubtitleTrackEntity(
     const val SOURCE_VOSK_EN = "GENERATED_VOSK_EN"
     const val SOURCE_IMPORTED_SRT = "IMPORTED_SRT"
     const val SOURCE_TRANSLATED_AR = "TRANSLATED_AR"
+
+    fun voskSourceFor(languageCode: String): String {
+      return if (languageCode == "en") SOURCE_VOSK_EN
+      else "GENERATED_VOSK_${languageCode.uppercase().replace('-', '_')}"
+    }
+
+    fun translatedSourceFor(languageCode: String): String {
+      val norm = languageCode.uppercase().replace('-', '_')
+      return if (norm == "AR") SOURCE_TRANSLATED_AR else "TRANSLATED_$norm"
+    }
   }
 }
 

@@ -14,10 +14,17 @@ import com.example.data.model.TranscriptionState
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
+import com.example.data.subtitle.LanguageModelState
 import com.example.data.subtitle.OfflineSttEngine
+import com.example.data.subtitle.SttLanguageCatalog
 import com.example.data.subtitle.SubtitleTranslator
+import com.example.data.subtitle.TranslationLanguageCatalog
+import com.example.data.subtitle.TranslationModelManager
+import com.example.data.subtitle.TranslationModelState
 import com.example.data.subtitle.TranslationState
+import com.example.data.subtitle.VoskModelManager
 import com.example.ui.library.PendingSrtExport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,8 +33,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -41,7 +50,9 @@ data class PlayerUiState(
   val cues: List<TimedCue> = emptyList(),
   val prefs: SubtitleStylePrefs = SubtitleStylePrefs(),
   val transcriptionState: TranscriptionState = TranscriptionState.Idle,
-  val translationState: TranslationState = TranslationState.Idle
+  val translationState: TranslationState = TranslationState.Idle,
+  val languageModelStates: Map<String, LanguageModelState> = emptyMap(),
+  val translationModelStates: Map<String, TranslationModelState> = emptyMap()
 ) {
   val isTranscribingThisVideo: Boolean
     get() = when (transcriptionState) {
@@ -57,9 +68,15 @@ data class PlayerUiState(
       else -> false
     }
 
-  val firstTranslatableEnglishTrackId: Long?
-    get() = tracks.firstOrNull { it.id == activeTrackId && it.languageCode != "ar" }?.id
-      ?: tracks.firstOrNull { it.languageCode != "ar" }?.id
+  val firstTranslatableTrackId: Long?
+    get() {
+      val targetNorm = TranslationLanguageCatalog.normalizeCode(prefs.selectedTranslateLanguageCode)
+      return tracks.firstOrNull {
+        it.id == activeTrackId && TranslationLanguageCatalog.normalizeCode(it.languageCode) != targetNorm
+      }?.id ?: tracks.firstOrNull {
+        TranslationLanguageCatalog.normalizeCode(it.languageCode) != targetNorm
+      }?.id
+    }
 }
 
 sealed interface PlayerEvent {
@@ -76,7 +93,9 @@ class PlayerViewModel(
   private val subtitleRepo: SubtitleRepository,
   private val prefsRepo: PreferencesRepository,
   private val sttEngine: OfflineSttEngine,
-  private val subtitleTranslator: SubtitleTranslator
+  private val subtitleTranslator: SubtitleTranslator,
+  private val modelManager: VoskModelManager,
+  private val translationModelManager: TranslationModelManager
 ) : ViewModel() {
 
   private val _initialPositionMs = MutableStateFlow(0L)
@@ -112,7 +131,12 @@ class PlayerViewModel(
     if (trackId != null) subtitleRepo.observeCues(trackId) else flowOf(emptyList())
   }
 
-  private val statusFlow = combine(sttEngine.state, subtitleTranslator.state) { stt, tr -> stt to tr }
+  private val statusFlow = combine(
+    sttEngine.state,
+    subtitleTranslator.state,
+    modelManager.modelStates,
+    translationModelManager.modelStates
+  ) { stt, tr, models, trModels -> StatusSlice(stt, tr, models, trModels) }
 
   val uiState: StateFlow<PlayerUiState> = combine(
     combine(_videoTitle, _initialPositionMs) { title, pos -> title to pos },
@@ -123,7 +147,6 @@ class PlayerViewModel(
   ) { titlePos, metaTracks, cues, prefs, statuses ->
     val (title, initPos) = titlePos
     val (meta, tracks) = metaTracks
-    val (sttState, trState) = statuses
     val activeTrack = tracks.firstOrNull { it.id == meta?.activeSubtitleTrackId }
     PlayerUiState(
       videoUri = videoUri,
@@ -134,14 +157,19 @@ class PlayerViewModel(
       activeTrackLanguage = activeTrack?.languageCode ?: "en",
       cues = if (activeTrack != null) cues else emptyList(),
       prefs = prefs,
-      transcriptionState = sttState,
-      translationState = trState
+      transcriptionState = statuses.sttState,
+      translationState = statuses.trState,
+      languageModelStates = statuses.modelStates,
+      translationModelStates = statuses.trModelStates
     )
-  }.stateIn(
-    scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(5_000),
-    initialValue = PlayerUiState(videoUri = videoUri, videoTitle = initialTitle)
-  )
+  }
+    .flowOn(Dispatchers.Default)
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue = PlayerUiState(videoUri = videoUri, videoTitle = initialTitle)
+    )
 
   fun saveProgress(positionMs: Long, durationMs: Long) {
     viewModelScope.launch {
@@ -149,8 +177,82 @@ class PlayerViewModel(
     }
   }
 
-  fun generateEnglishSubtitles() {
-    sttEngine.startEnglishTranscription(videoUri, _videoTitle.value)
+  fun generateSubtitles() {
+    val selectedCode = uiState.value.prefs.selectedSttLanguageCode
+    if (!modelManager.isLanguageReady(selectedCode)) {
+      val lang = SttLanguageCatalog.findByCode(selectedCode)
+      viewModelScope.launch {
+        _events.emit(PlayerEvent.ShowToast("Download ${lang.displayName} in Languages first."))
+      }
+      return
+    }
+    sttEngine.startTranscription(videoUri, _videoTitle.value, selectedCode)
+  }
+
+  fun selectSttLanguage(languageCode: String) {
+    viewModelScope.launch {
+      prefsRepo.updateSelectedSttLanguage(languageCode)
+      val lang = SttLanguageCatalog.findByCode(languageCode)
+      _events.emit(PlayerEvent.ShowToast("Auto-Sub language: ${lang.displayName}"))
+    }
+  }
+
+  fun downloadLanguage(languageCode: String) {
+    modelManager.startManualDownload(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedSttLanguage(lang.code)
+          _events.emit(
+            PlayerEvent.ShowToast("${lang.displayName} saved to ${lang.backupRelativePath} & ready")
+          )
+        }.onFailure { err ->
+          _events.emit(PlayerEvent.ShowToast(err.message ?: "Language download failed"))
+        }
+      }
+    }
+  }
+
+  fun cancelLanguageDownload(languageCode: String) {
+    modelManager.cancelDownload(languageCode)
+  }
+
+  fun unpackSavedLanguage(languageCode: String) {
+    modelManager.unpackSavedBackup(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedSttLanguage(lang.code)
+          _events.emit(PlayerEvent.ShowToast("${lang.displayName} unpacked & ready"))
+        }.onFailure { err ->
+          _events.emit(PlayerEvent.ShowToast(err.message ?: "Failed to unpack model"))
+        }
+      }
+    }
+  }
+
+  fun restoreLanguageFromZip(uri: Uri) {
+    viewModelScope.launch {
+      modelManager.restoreFromZipUri(uri)
+        .onSuccess { lang ->
+          prefsRepo.updateSelectedSttLanguage(lang.code)
+          _events.emit(PlayerEvent.ShowToast("Restored ${lang.displayName} offline model"))
+        }
+        .onFailure { err ->
+          _events.emit(PlayerEvent.ShowToast(err.message ?: "Could not restore language ZIP"))
+        }
+    }
+  }
+
+  fun deleteLanguage(languageCode: String, deleteBackup: Boolean) {
+    sttEngine.evictCachedModelIfIdle(languageCode)
+    modelManager.deleteModel(languageCode, deleteBackup) {
+      viewModelScope.launch {
+        if (uiState.value.prefs.selectedSttLanguageCode == languageCode) {
+          prefsRepo.updateSelectedSttLanguage("en")
+        }
+        val msg = if (deleteBackup) "Model and backup deleted" else "Cache removed (backup kept in Downloads)"
+        _events.emit(PlayerEvent.ShowToast(msg))
+      }
+    }
   }
 
   fun cancelTranscription() {
@@ -161,14 +263,55 @@ class PlayerViewModel(
     sttEngine.clearTerminalState()
   }
 
-  fun translateToArabic(sourceTrackId: Long? = uiState.value.firstTranslatableEnglishTrackId) {
+  fun translateTrack(sourceTrackId: Long? = uiState.value.firstTranslatableTrackId) {
     if (sourceTrackId == null) {
       viewModelScope.launch {
-        _events.emit(PlayerEvent.ShowToast("Generate or import English subtitles first."))
+        _events.emit(PlayerEvent.ShowToast("Generate or import subtitles first."))
       }
       return
     }
-    subtitleTranslator.translateTrackToArabic(videoUri, sourceTrackId)
+    val sourceTrack = uiState.value.tracks.firstOrNull { it.id == sourceTrackId }
+    val sourceCode = sourceTrack?.languageCode ?: "en"
+    val targetCode = uiState.value.prefs.selectedTranslateLanguageCode
+    subtitleTranslator.translateTrack(videoUri, sourceTrackId, sourceCode, targetCode)
+  }
+
+  fun selectTranslateLanguage(languageCode: String) {
+    viewModelScope.launch {
+      val norm = TranslationLanguageCatalog.normalizeCode(languageCode)
+      prefsRepo.updateSelectedTranslateLanguage(norm)
+      val lang = TranslationLanguageCatalog.findByCode(norm)
+      _events.emit(PlayerEvent.ShowToast("Translate target: ${lang.displayName}"))
+    }
+  }
+
+  fun downloadTranslateLanguage(languageCode: String) {
+    translationModelManager.startManualDownload(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedTranslateLanguage(lang.code)
+          _events.emit(PlayerEvent.ShowToast("${lang.displayName} translation ready offline"))
+        }.onFailure { err ->
+          _events.emit(PlayerEvent.ShowToast(err.message ?: "Translation model download failed"))
+        }
+      }
+    }
+  }
+
+  fun cancelTranslateDownload(languageCode: String) {
+    translationModelManager.cancelDownload(languageCode)
+  }
+
+  fun deleteTranslateLanguage(languageCode: String) {
+    translationModelManager.deleteModel(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          _events.emit(PlayerEvent.ShowToast("Deleted ${lang.displayName} translation model"))
+        }.onFailure { err ->
+          _events.emit(PlayerEvent.ShowToast(err.message ?: "Failed to delete translation model"))
+        }
+      }
+    }
   }
 
   fun cancelTranslation() {
@@ -263,6 +406,13 @@ class PlayerViewModel(
     viewModelScope.launch { prefsRepo.updatePlaybackSpeed(speed) }
   }
 
+  private data class StatusSlice(
+    val sttState: TranscriptionState,
+    val trState: TranslationState,
+    val modelStates: Map<String, LanguageModelState>,
+    val trModelStates: Map<String, TranslationModelState>
+  )
+
   class Factory(
     private val videoUri: String,
     private val initialTitle: String,
@@ -270,7 +420,9 @@ class PlayerViewModel(
     private val subtitleRepo: SubtitleRepository,
     private val prefsRepo: PreferencesRepository,
     private val sttEngine: OfflineSttEngine,
-    private val subtitleTranslator: SubtitleTranslator
+    private val subtitleTranslator: SubtitleTranslator,
+    private val modelManager: VoskModelManager,
+    private val translationModelManager: TranslationModelManager
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -281,7 +433,9 @@ class PlayerViewModel(
         subtitleRepo,
         prefsRepo,
         sttEngine,
-        subtitleTranslator
+        subtitleTranslator,
+        modelManager,
+        translationModelManager
       ) as T
     }
   }

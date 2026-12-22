@@ -10,6 +10,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.repository.MediaLibraryRepository
+import com.example.ui.library.LanguagesSheet
+import com.example.ui.library.LanguagesSheetTab
 import com.example.ui.library.LibraryEvent
 import com.example.ui.library.LibraryScreen
 import com.example.ui.library.LibraryViewModel
@@ -29,10 +36,15 @@ import com.example.ui.player.PlayerScreen
 import com.example.ui.player.PlayerViewModel
 import com.example.ui.theme.SubFrameTheme
 
-private data class ActivePlayerRoute(
-  val videoUri: String,
-  val videoTitle: String
-)
+private sealed interface AppRoute {
+  data object Library : AppRoute
+  data class Player(val videoUri: String, val videoTitle: String) : AppRoute
+}
+
+private sealed interface RootOverlay {
+  data object None : RootOverlay
+  data class Languages(val tab: LanguagesSheetTab) : RootOverlay
+}
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,12 +73,18 @@ private fun SubFrameRoot(
   initialExternalUri: String?
 ) {
   val context = LocalContext.current
-  var activePlayer by remember {
-    mutableStateOf(
+  var route by remember {
+    mutableStateOf<AppRoute>(
       initialExternalUri?.let { uri ->
-        ActivePlayerRoute(videoUri = uri, videoTitle = uri.substringAfterLast('/').ifBlank { "Video" })
-      }
+        AppRoute.Player(videoUri = uri, videoTitle = uri.substringAfterLast('/').ifBlank { "Video" })
+      } ?: AppRoute.Library
     )
+  }
+  var overlay by remember { mutableStateOf<RootOverlay>(RootOverlay.None) }
+
+  // Close transient overlays whenever the active route changes
+  LaunchedEffect(route) {
+    overlay = RootOverlay.None
   }
 
   val libraryViewModel: LibraryViewModel = viewModel(
@@ -74,7 +92,9 @@ private fun SubFrameRoot(
       mediaRepo = app.mediaLibraryRepository,
       subtitleRepo = app.subtitleRepository,
       prefsRepo = app.preferencesRepository,
-      sttEngine = app.offlineSttEngine
+      sttEngine = app.offlineSttEngine,
+      modelManager = app.voskModelManager,
+      translationModelManager = app.translationModelManager
     )
   )
 
@@ -97,150 +117,183 @@ private fun SubFrameRoot(
   val openFolderLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocumentTree()
   ) { uri: Uri? ->
-    if (uri != null) {
-      libraryViewModel.addFolder(uri)
-    }
+    if (uri != null) libraryViewModel.addFolder(uri)
   }
 
   val openVideoLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument()
   ) { uri: Uri? ->
-    if (uri != null) {
-      libraryViewModel.openExternalVideo(uri)
-    }
+    if (uri != null) libraryViewModel.openExternalVideo(uri)
   }
 
   val exportLibrarySrtLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/x-subrip")
   ) { uri: Uri? ->
-    if (uri != null) {
-      libraryViewModel.completeExportSrt(uri)
-    }
+    if (uri != null) libraryViewModel.completeExportSrt(uri)
+  }
+
+  val restoreLangZipLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+  ) { uri: Uri? ->
+    if (uri != null) libraryViewModel.restoreLanguageFromZip(uri)
   }
 
   LaunchedEffect(libraryViewModel) {
     libraryViewModel.events.collect { event ->
       when (event) {
-        is LibraryEvent.ShowToast -> {
-          Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
-        }
-        is LibraryEvent.LaunchPlayer -> {
-          activePlayer = ActivePlayerRoute(event.videoUri, event.videoTitle)
-        }
-        is LibraryEvent.LaunchShareIntent -> {
-          context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
-        }
-        is LibraryEvent.LaunchCreateSrt -> {
-          exportLibrarySrtLauncher.launch(event.export.suggestedFileName)
-        }
+        is LibraryEvent.ShowToast -> Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
+        is LibraryEvent.LaunchPlayer -> route = AppRoute.Player(event.videoUri, event.videoTitle)
+        is LibraryEvent.LaunchShareIntent -> context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
+        is LibraryEvent.LaunchCreateSrt -> exportLibrarySrtLauncher.launch(event.export.suggestedFileName)
       }
     }
   }
 
-  val playerRoute = activePlayer
-  if (playerRoute != null) {
-    val playerViewModel: PlayerViewModel = viewModel(
-      key = playerRoute.videoUri,
-      factory = PlayerViewModel.Factory(
-        videoUri = playerRoute.videoUri,
-        initialTitle = playerRoute.videoTitle,
-        mediaRepo = app.mediaLibraryRepository,
-        subtitleRepo = app.subtitleRepository,
-        prefsRepo = app.preferencesRepository,
-        sttEngine = app.offlineSttEngine,
-        subtitleTranslator = app.subtitleTranslator
-      )
-    )
-    val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
+  val libraryUiState by libraryViewModel.uiState.collectAsStateWithLifecycle()
 
-    val importSrtLauncher = rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-      if (uri != null) {
-        val displayName = queryDisplayName(context, uri) ?: "Imported.srt"
-        playerViewModel.importSrt(uri, displayName)
-      }
-    }
+  AnimatedContent(
+    targetState = route,
+    transitionSpec = {
+      fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+    },
+    label = "root_screen_transition"
+  ) { activeRoute ->
+    when (activeRoute) {
+      is AppRoute.Player -> {
+        val playerViewModel: PlayerViewModel = viewModel(
+          key = activeRoute.videoUri,
+          factory = PlayerViewModel.Factory(
+            videoUri = activeRoute.videoUri,
+            initialTitle = activeRoute.videoTitle,
+            mediaRepo = app.mediaLibraryRepository,
+            subtitleRepo = app.subtitleRepository,
+            prefsRepo = app.preferencesRepository,
+            sttEngine = app.offlineSttEngine,
+            subtitleTranslator = app.subtitleTranslator,
+            modelManager = app.voskModelManager,
+            translationModelManager = app.translationModelManager
+          )
+        )
+        val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
 
-    val exportPlayerSrtLauncher = rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.CreateDocument("application/x-subrip")
-    ) { uri: Uri? ->
-      if (uri != null) {
-        playerViewModel.completeExportSrt(uri)
-      }
-    }
-
-    LaunchedEffect(playerViewModel) {
-      playerViewModel.events.collect { event ->
-        when (event) {
-          is PlayerEvent.ShowToast -> {
-            Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
-          }
-          is PlayerEvent.LaunchCreateSrt -> {
-            exportPlayerSrtLauncher.launch(event.export.suggestedFileName)
-          }
-          is PlayerEvent.LaunchShareIntent -> {
-            context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
+        val importSrtLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+          if (uri != null) {
+            val displayName = queryDisplayName(context, uri) ?: "Imported.srt"
+            playerViewModel.importSrt(uri, displayName)
           }
         }
+
+        val exportPlayerSrtLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.CreateDocument("application/x-subrip")
+        ) { uri: Uri? ->
+          if (uri != null) playerViewModel.completeExportSrt(uri)
+        }
+
+        LaunchedEffect(playerViewModel) {
+          playerViewModel.events.collect { event ->
+            when (event) {
+              is PlayerEvent.ShowToast -> Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
+              is PlayerEvent.LaunchCreateSrt -> exportPlayerSrtLauncher.launch(event.export.suggestedFileName)
+              is PlayerEvent.LaunchShareIntent -> context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
+            }
+          }
+        }
+
+        PlayerScreen(
+          uiState = playerUiState,
+          onBack = { route = AppRoute.Library },
+          onSaveProgress = playerViewModel::saveProgress,
+          onGenerateEnglishSubtitles = playerViewModel::generateSubtitles,
+          onOpenLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.SPEECH) },
+          onOpenTranslateLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.TRANSLATE) },
+          onCancelTranscription = playerViewModel::cancelTranscription,
+          onDismissTranscription = playerViewModel::dismissTranscriptionState,
+          onTranslateToArabic = playerViewModel::translateTrack,
+          onCancelTranslation = playerViewModel::cancelTranslation,
+          onDismissTranslation = playerViewModel::dismissTranslationState,
+          onSelectTrack = playerViewModel::selectTrack,
+          onImportSrtClick = { importSrtLauncher.launch(arrayOf("*/*")) },
+          onExportSrt = playerViewModel::requestExportSrt,
+          onShareSrt = playerViewModel::shareTrackSrt,
+          onDeleteTrack = playerViewModel::deleteTrack,
+          onAdjustSync = playerViewModel::adjustSyncOffset,
+          onResetSync = playerViewModel::resetSyncOffset,
+          onFontSizeChange = playerViewModel::updateFontSize,
+          onColorPresetChange = playerViewModel::updateColorPreset,
+          onBackgroundStyleChange = playerViewModel::updateBackgroundStyle,
+          onBottomMarginChange = playerViewModel::updateBottomMargin,
+          onPlaybackSpeedChange = playerViewModel::updatePlaybackSpeed
+        )
+      }
+
+      AppRoute.Library -> {
+        LibraryScreen(
+          uiState = libraryUiState,
+          thumbnailLoader = app.thumbnailLoader,
+          onSelectTab = libraryViewModel::selectTab,
+          onLibraryDisplayModeChange = libraryViewModel::setLibraryDisplayMode,
+          onQuickFilterChange = libraryViewModel::setQuickFilter,
+          onRequestVideoPermission = {
+            videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
+          },
+          onAddFolderClick = { openFolderLauncher.launch(null) },
+          onOpenVideoClick = { openVideoLauncher.launch(arrayOf("video/*")) },
+          onOpenRootFolder = libraryViewModel::openRootFolder,
+          onOpenSubfolder = libraryViewModel::openSubfolder,
+          onRemoveRootFolder = libraryViewModel::removeFolder,
+          onNavigateBreadcrumb = libraryViewModel::navigateBreadcrumbTo,
+          onNavigateUpFolder = libraryViewModel::navigateUpFolder,
+          onRefresh = libraryViewModel::refreshCurrentOrAllFolders,
+          onToggleSearch = libraryViewModel::toggleSearch,
+          onSearchQueryChange = libraryViewModel::updateSearchQuery,
+          onToggleViewMode = libraryViewModel::toggleViewMode,
+          onSortOrderChange = libraryViewModel::setSortOrder,
+          onToggleSortDirection = libraryViewModel::toggleSortDirection,
+          onPlayVideo = { uri, title -> route = AppRoute.Player(uri, title) },
+          onGenerateSubtitles = libraryViewModel::generateSubtitlesForVideo,
+          onResetProgress = libraryViewModel::resetVideoProgress,
+          onCancelTranscription = libraryViewModel::cancelTranscription,
+          onDismissTranscription = libraryViewModel::dismissTranscriptionBanner,
+          onExportSrt = libraryViewModel::requestExportSrt,
+          onShareSrt = libraryViewModel::shareTrackSrt,
+          onDeleteTrack = libraryViewModel::deleteSubtitleTrack,
+          onOpenLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.SPEECH) }
+        )
       }
     }
+  }
 
-    PlayerScreen(
-      uiState = playerUiState,
-      onBack = { activePlayer = null },
-      onSaveProgress = playerViewModel::saveProgress,
-      onGenerateEnglishSubtitles = playerViewModel::generateEnglishSubtitles,
-      onCancelTranscription = playerViewModel::cancelTranscription,
-      onDismissTranscription = playerViewModel::dismissTranscriptionState,
-      onTranslateToArabic = playerViewModel::translateToArabic,
-      onCancelTranslation = playerViewModel::cancelTranslation,
-      onDismissTranslation = playerViewModel::dismissTranslationState,
-      onSelectTrack = playerViewModel::selectTrack,
-      onImportSrtClick = { importSrtLauncher.launch(arrayOf("*/*")) },
-      onExportSrt = playerViewModel::requestExportSrt,
-      onShareSrt = playerViewModel::shareTrackSrt,
-      onDeleteTrack = playerViewModel::deleteTrack,
-      onAdjustSync = playerViewModel::adjustSyncOffset,
-      onResetSync = playerViewModel::resetSyncOffset,
-      onFontSizeChange = playerViewModel::updateFontSize,
-      onColorPresetChange = playerViewModel::updateColorPreset,
-      onBackgroundStyleChange = playerViewModel::updateBackgroundStyle,
-      onBottomMarginChange = playerViewModel::updateBottomMargin,
-      onPlaybackSpeedChange = playerViewModel::updatePlaybackSpeed
-    )
-  } else {
-    val libraryUiState by libraryViewModel.uiState.collectAsStateWithLifecycle()
-    LibraryScreen(
-      uiState = libraryUiState,
-      thumbnailLoader = app.thumbnailLoader,
-      onSelectTab = libraryViewModel::selectTab,
-      onLibraryDisplayModeChange = libraryViewModel::setLibraryDisplayMode,
-      onRequestVideoPermission = {
-        videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
-      },
-      onAddFolderClick = { openFolderLauncher.launch(null) },
-      onOpenVideoClick = { openVideoLauncher.launch(arrayOf("video/*")) },
-      onOpenRootFolder = libraryViewModel::openRootFolder,
-      onOpenSubfolder = libraryViewModel::openSubfolder,
-      onRemoveRootFolder = libraryViewModel::removeFolder,
-      onNavigateBreadcrumb = libraryViewModel::navigateBreadcrumbTo,
-      onNavigateUpFolder = libraryViewModel::navigateUpFolder,
-      onRefresh = libraryViewModel::refreshCurrentOrAllFolders,
-      onToggleSearch = libraryViewModel::toggleSearch,
-      onSearchQueryChange = libraryViewModel::updateSearchQuery,
-      onToggleViewMode = libraryViewModel::toggleViewMode,
-      onSortOrderChange = libraryViewModel::setSortOrder,
-      onToggleSortDirection = libraryViewModel::toggleSortDirection,
-      onPlayVideo = { uri, title -> activePlayer = ActivePlayerRoute(uri, title) },
-      onGenerateSubtitles = libraryViewModel::generateSubtitlesForVideo,
-      onResetProgress = libraryViewModel::resetVideoProgress,
-      onCancelTranscription = libraryViewModel::cancelTranscription,
-      onDismissTranscription = libraryViewModel::dismissTranscriptionBanner,
-      onExportSrt = libraryViewModel::requestExportSrt,
-      onShareSrt = libraryViewModel::shareTrackSrt,
-      onDeleteTrack = libraryViewModel::deleteSubtitleTrack
-    )
+  // Single hoisted LanguagesSheet host shared across Library & Player (preferences/models stay in sync)
+  when (val activeOverlay = overlay) {
+    RootOverlay.None -> Unit
+    is RootOverlay.Languages -> {
+      LanguagesSheet(
+        initialTab = activeOverlay.tab,
+        selectedLanguageCode = libraryUiState.prefs.selectedSttLanguageCode,
+        modelStates = libraryUiState.languageModelStates,
+        selectedTranslateLanguageCode = libraryUiState.prefs.selectedTranslateLanguageCode,
+        translationModelStates = libraryUiState.translationModelStates,
+        onSelectLanguage = {
+          libraryViewModel.selectSttLanguage(it)
+          overlay = RootOverlay.None
+        },
+        onDownloadLanguage = libraryViewModel::downloadLanguage,
+        onCancelDownload = libraryViewModel::cancelLanguageDownload,
+        onUnpackSavedLanguage = libraryViewModel::unpackSavedLanguage,
+        onRestoreFromZipClick = { restoreLangZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+        onDeleteLanguage = libraryViewModel::deleteLanguage,
+        onSelectTranslateLanguage = {
+          libraryViewModel.selectTranslateLanguage(it)
+          overlay = RootOverlay.None
+        },
+        onDownloadTranslateLanguage = libraryViewModel::downloadTranslateLanguage,
+        onCancelTranslateDownload = libraryViewModel::cancelTranslateDownload,
+        onDeleteTranslateLanguage = libraryViewModel::deleteTranslateLanguage,
+        onDismiss = { overlay = RootOverlay.None }
+      )
+    }
   }
 }
 

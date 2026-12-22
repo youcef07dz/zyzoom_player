@@ -10,6 +10,7 @@ import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -26,17 +27,26 @@ import java.io.IOException
 class OfflineSttEngine(
   private val context: Context,
   private val subtitleRepository: SubtitleRepository,
-  private val mediaLibraryRepository: MediaLibraryRepository
+  private val mediaLibraryRepository: MediaLibraryRepository,
+  private val modelManager: VoskModelManager
 ) {
   private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val _state = MutableStateFlow<TranscriptionState>(TranscriptionState.Idle)
   val state: StateFlow<TranscriptionState> = _state.asStateFlow()
 
   private var activeJob: Job? = null
+  private val modelLock = Any()
   @Volatile
   private var cachedModel: Model? = null
+  @Volatile
+  private var cachedModelLang: String? = null
 
   fun startEnglishTranscription(videoUri: String, videoTitle: String) {
+    startTranscription(videoUri, videoTitle, "en")
+  }
+
+  fun startTranscription(videoUri: String, videoTitle: String, languageCode: String) {
+    val lang = SttLanguageCatalog.findByCode(languageCode)
     val current = _state.value
     if ((current is TranscriptionState.PreparingModel || current is TranscriptionState.Transcribing) &&
       activeJob?.isActive == true
@@ -44,16 +54,20 @@ class OfflineSttEngine(
       activeJob?.cancel()
     }
 
-    activeJob = engineScope.launch {
+    var launchedJob: Job? = null
+    launchedJob = engineScope.launch(start = CoroutineStart.LAZY) {
       var recognizer: Recognizer? = null
       try {
         runCatching { LibVosk.setLogLevel(LogLevel.WARNINGS) }
 
-        _state.value = TranscriptionState.PreparingModel(videoUri, videoTitle)
-        val model = cachedModel ?: run {
-          val modelDir = VoskModelUnpacker.ensureModelReady(context)
-          Model(modelDir.absolutePath).also { cachedModel = it }
-        }
+        _state.value = TranscriptionState.PreparingModel(
+          videoUri = videoUri,
+          videoTitle = videoTitle,
+          languageCode = lang.code,
+          languageLabel = lang.displayName
+        )
+
+        val model = loadOrReuseModel(lang.code)
 
         recognizer = Recognizer(model, 16_000.0f).apply {
           setWords(true)
@@ -67,8 +81,10 @@ class OfflineSttEngine(
           videoUri = videoUri,
           videoTitle = videoTitle,
           progress = 0.02f,
-          stageLabel = "Decoding & transcribing audio…",
-          latestPhrase = ""
+          stageLabel = "Decoding & transcribing (${lang.shortTag})…",
+          latestPhrase = "",
+          languageCode = lang.code,
+          languageLabel = lang.displayName
         )
 
         AudioPcmExtractor.streamAs16kMonoPcm(
@@ -93,13 +109,17 @@ class OfflineSttEngine(
           val now = System.currentTimeMillis()
           if (now - lastEmitMs >= 160L || progress >= 0.99f) {
             lastEmitMs = now
-            _state.value = TranscriptionState.Transcribing(
-              videoUri = videoUri,
-              videoTitle = videoTitle,
-              progress = progress.coerceIn(0.02f, 0.97f),
-              stageLabel = "Transcribing English (${(progress * 100).toInt()}%)",
-              latestPhrase = lastPhrase
-            )
+            if (activeJob === launchedJob) {
+              _state.value = TranscriptionState.Transcribing(
+                videoUri = videoUri,
+                videoTitle = videoTitle,
+                progress = progress.coerceIn(0.02f, 0.97f),
+                stageLabel = "Transcribing ${lang.displayName} (${(progress * 100).toInt()}%)",
+                latestPhrase = lastPhrase,
+                languageCode = lang.code,
+                languageLabel = lang.displayName
+              )
+            }
           }
         }
 
@@ -110,7 +130,7 @@ class OfflineSttEngine(
 
         val cues = CueSegmenter.segmentWordsIntoCues(collectedWords)
         if (cues.isEmpty()) {
-          throw IOException("No English speech was detected in this video's audio.")
+          throw IOException("No ${lang.displayName} speech was detected in this video's audio.")
         }
 
         val sampleText = cues.take(2).joinToString(" ") { it.text.replace('\n', ' ') }.take(120)
@@ -126,33 +146,85 @@ class OfflineSttEngine(
 
         val trackId = subtitleRepository.saveGeneratedTrack(
           videoUri = videoUri,
-          label = "English (Offline Vosk)",
-          languageCode = "en",
-          source = SubtitleTrackEntity.SOURCE_VOSK_EN,
+          label = "${lang.displayName} (Offline Vosk)",
+          languageCode = lang.code,
+          source = SubtitleTrackEntity.voskSourceFor(lang.code),
           cues = entities,
           sampleText = sampleText,
           replaceSameSource = true
         )
         mediaLibraryRepository.setActiveSubtitleTrack(videoUri, trackId)
 
-        _state.value = TranscriptionState.Completed(
-          videoUri = videoUri,
-          videoTitle = videoTitle,
-          trackId = trackId,
-          cueCount = cues.size
-        )
+        if (activeJob === launchedJob) {
+          _state.value = TranscriptionState.Completed(
+            videoUri = videoUri,
+            videoTitle = videoTitle,
+            trackId = trackId,
+            cueCount = cues.size,
+            languageCode = lang.code,
+            languageLabel = lang.displayName
+          )
+        }
       } catch (_: CancellationException) {
-        _state.value = TranscriptionState.Idle
+        if (activeJob === launchedJob) {
+          _state.value = TranscriptionState.Idle
+        }
       } catch (t: Throwable) {
-        val message = t.message?.takeIf { it.isNotBlank() }
-          ?: "Unable to generate subtitles for this video."
-        _state.value = TranscriptionState.Error(
-          videoUri = videoUri,
-          videoTitle = videoTitle,
-          message = message
-        )
+        if (activeJob === launchedJob) {
+          val message = t.message?.takeIf { it.isNotBlank() }
+            ?: "Unable to generate ${lang.displayName} subtitles for this video."
+          _state.value = TranscriptionState.Error(
+            videoUri = videoUri,
+            videoTitle = videoTitle,
+            message = message,
+            languageCode = lang.code,
+            languageLabel = lang.displayName
+          )
+        }
       } finally {
         runCatching { recognizer?.close() }
+        if (activeJob === launchedJob) {
+          activeJob = null
+        }
+      }
+    }
+    activeJob = launchedJob
+    launchedJob.start()
+  }
+
+  private suspend fun loadOrReuseModel(languageCode: String): Model {
+    synchronized(modelLock) {
+      val existing = cachedModel
+      if (existing != null && cachedModelLang == languageCode) {
+        return existing
+      }
+    }
+
+    val modelDir = modelManager.resolveReadyModelDir(languageCode)
+    return synchronized(modelLock) {
+      val existing = cachedModel
+      if (existing != null && cachedModelLang == languageCode) {
+        existing
+      } else {
+        // Close previous native model before allocating the next one to avoid OOM
+        runCatching { existing?.close() }
+        cachedModel = null
+        cachedModelLang = null
+        Model(modelDir.absolutePath).also {
+          cachedModel = it
+          cachedModelLang = languageCode
+        }
+      }
+    }
+  }
+
+  fun evictCachedModelIfIdle(onlyLanguageCode: String? = null) {
+    if (activeJob?.isActive == true) return
+    synchronized(modelLock) {
+      if (onlyLanguageCode == null || cachedModelLang == onlyLanguageCode) {
+        runCatching { cachedModel?.close() }
+        cachedModel = null
+        cachedModelLang = null
       }
     }
   }

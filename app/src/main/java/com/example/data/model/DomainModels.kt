@@ -65,29 +65,42 @@ data class SubtitleStylePrefs(
   val sortOrder: SortOrder = SortOrder.DATE,
   val sortDirection: SortDirection = SortDirection.DESC,
   val viewMode: ViewMode = ViewMode.LIST,
-  val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.FOLDERS
+  val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.FOLDERS,
+  val selectedSttLanguageCode: String = "en",
+  val selectedTranslateLanguageCode: String = "ar"
 )
 
 sealed interface TranscriptionState {
   data object Idle : TranscriptionState
-  data class PreparingModel(val videoUri: String, val videoTitle: String) : TranscriptionState
+  data class PreparingModel(
+    val videoUri: String,
+    val videoTitle: String,
+    val languageCode: String = "en",
+    val languageLabel: String = "English"
+  ) : TranscriptionState
   data class Transcribing(
     val videoUri: String,
     val videoTitle: String,
     val progress: Float,
     val stageLabel: String,
-    val latestPhrase: String
+    val latestPhrase: String,
+    val languageCode: String = "en",
+    val languageLabel: String = "English"
   ) : TranscriptionState
   data class Completed(
     val videoUri: String,
     val videoTitle: String,
     val trackId: Long,
-    val cueCount: Int
+    val cueCount: Int,
+    val languageCode: String = "en",
+    val languageLabel: String = "English"
   ) : TranscriptionState
   data class Error(
     val videoUri: String,
     val videoTitle: String,
-    val message: String
+    val message: String,
+    val languageCode: String = "en",
+    val languageLabel: String = "English"
   ) : TranscriptionState
 }
 

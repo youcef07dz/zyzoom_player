@@ -57,4 +57,5 @@
     <string name="cd_sort">Sort items</string>
     <string name="cd_subtitles">Subtitle settings</string>
     <string name="cd_empty_cinema">Cinema waveform transforming into subtitle bars</string>
+    <string name="title_offline_languages">Offline Languages</string>
 </resources>

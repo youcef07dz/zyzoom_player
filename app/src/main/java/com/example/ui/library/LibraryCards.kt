@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -220,6 +221,10 @@ fun VideoListRowCard(
   modifier: Modifier = Modifier
 ) {
   var menuOpen by remember { mutableStateOf(false) }
+  val displayTitle = remember(video.title) { video.title.substringBeforeLast('.') }
+  val formattedDuration = remember(video.durationMs) { Formatters.formatDuration(video.durationMs) }
+  val formattedSize = remember(video.sizeBytes) { Formatters.formatFileSize(video.sizeBytes) }
+  val extUpper = remember(video.extension) { video.extension.uppercase() }
 
   Surface(
     modifier = modifier
@@ -254,7 +259,7 @@ fun VideoListRowCard(
             color = OledBlack.copy(alpha = 0.82f)
           ) {
             Text(
-              text = Formatters.formatDuration(video.durationMs),
+              text = formattedDuration,
               style = MonoTimeStyle.copy(fontSize = 10.sp, lineHeight = 12.sp),
               color = Color.White,
               modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -278,7 +283,7 @@ fun VideoListRowCard(
 
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = video.title.substringBeforeLast('.'),
+          text = displayTitle,
           style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 17.5.sp),
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
@@ -303,7 +308,7 @@ fun VideoListRowCard(
             color = SlateElevated
           ) {
             Text(
-              text = video.extension.uppercase(),
+              text = extUpper,
               style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
               color = SkyAccent,
               modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -318,7 +323,7 @@ fun VideoListRowCard(
           }
           if (video.sizeBytes > 0) {
             Text(
-              text = Formatters.formatFileSize(video.sizeBytes),
+              text = formattedSize,
               style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
               color = TextSecondary
             )
@@ -386,6 +391,12 @@ fun VideoGridCard(
   onGenerateSubtitles: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val displayTitle = remember(video.title) { video.title.substringBeforeLast('.') }
+  val metaLabel = remember(video.resolutionLabel, video.sizeBytes) {
+    "${video.resolutionLabel} · ${Formatters.formatFileSize(video.sizeBytes)}"
+  }
+  val formattedDuration = remember(video.durationMs) { Formatters.formatDuration(video.durationMs) }
+
   Surface(
     modifier = modifier
       .fillMaxWidth()
@@ -423,7 +434,7 @@ fun VideoGridCard(
             color = OledBlack.copy(alpha = 0.82f)
           ) {
             Text(
-              text = Formatters.formatDuration(video.durationMs),
+              text = formattedDuration,
               style = MonoTimeStyle.copy(fontSize = 10.sp, lineHeight = 12.sp),
               color = Color.White,
               modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -451,7 +462,7 @@ fun VideoGridCard(
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = video.title.substringBeforeLast('.'),
+            text = displayTitle,
             style = MaterialTheme.typography.bodyMedium.copy(
               fontWeight = FontWeight.Medium,
               fontSize = 12.5.sp,
@@ -462,7 +473,7 @@ fun VideoGridCard(
             overflow = TextOverflow.Ellipsis
           )
           Text(
-            text = "${video.resolutionLabel} · ${Formatters.formatFileSize(video.sizeBytes)}",
+            text = metaLabel,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = TextSecondary,
             maxLines = 1
@@ -488,9 +499,13 @@ fun ContinueWatchingCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val displayTitle = remember(video.title) { video.title.substringBeforeLast('.') }
+  val positionLabel = remember(video.lastPositionMs) { Formatters.formatDuration(video.lastPositionMs) }
+  val durationLabel = remember(video.durationMs) { Formatters.formatDuration(video.durationMs) }
+
   Surface(
     modifier = modifier
-      .width(156.dp)
+      .width(160.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick),
     shape = RoundedCornerShape(12.dp),
@@ -501,13 +516,39 @@ fun ContinueWatchingCard(
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .height(84.dp)
+          .height(86.dp)
       ) {
         VideoThumbnail(
           videoUri = video.uri,
           thumbnailLoader = thumbnailLoader,
           modifier = Modifier.fillMaxSize()
         )
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(
+              Brush.verticalGradient(
+                listOf(Color.Transparent, OledBlack.copy(alpha = 0.52f))
+              )
+            )
+        )
+        Surface(
+          shape = androidx.compose.foundation.shape.CircleShape,
+          color = OledBlack.copy(alpha = 0.65f),
+          border = BorderStroke(0.75.dp, ElectricCyan.copy(alpha = 0.7f)),
+          modifier = Modifier
+            .align(Alignment.Center)
+            .size(30.dp)
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Rounded.PlayArrow,
+              contentDescription = null,
+              tint = ElectricCyan,
+              modifier = Modifier.size(18.dp)
+            )
+          }
+        }
         if (video.hasSubtitles) {
           CcBadge(
             label = "CC",
@@ -521,10 +562,10 @@ fun ContinueWatchingCard(
             .align(Alignment.BottomEnd)
             .padding(4.dp),
           shape = RoundedCornerShape(4.dp),
-          color = OledBlack.copy(alpha = 0.82f)
+          color = OledBlack.copy(alpha = 0.84f)
         ) {
           Text(
-            text = Formatters.formatDuration(video.lastPositionMs),
+            text = positionLabel,
             style = MonoTimeStyle.copy(fontSize = 10.sp, lineHeight = 12.sp),
             color = ElectricCyan,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -542,7 +583,7 @@ fun ContinueWatchingCard(
       }
       Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
         Text(
-          text = video.title.substringBeforeLast('.'),
+          text = displayTitle,
           style = MaterialTheme.typography.bodyMedium.copy(
             fontWeight = FontWeight.Medium,
             fontSize = 12.5.sp,
@@ -554,7 +595,7 @@ fun ContinueWatchingCard(
         )
         if (video.durationMs > 0) {
           Text(
-            text = "of ${Formatters.formatDuration(video.durationMs)}",
+            text = "of $durationLabel",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = TextTertiary
           )
@@ -641,13 +682,20 @@ fun SubtitleLibraryCard(
       }
 
       if (track.sampleText.isNotBlank()) {
+        val isRtl = track.languageCode == "ar"
         Text(
           text = "\"${track.sampleText}\"",
-          style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp, lineHeight = 16.sp),
+          style = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr
+          ),
           color = TextSecondary,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.padding(top = 4.dp, end = 10.dp)
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, end = 10.dp)
         )
       }
     }

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material.icons.rounded.Translate
@@ -57,8 +58,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +83,8 @@ import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
+import com.example.data.subtitle.SttLanguageCatalog
+import com.example.data.subtitle.TranslationLanguageCatalog
 import com.example.data.subtitle.TranslationState
 import com.example.ui.theme.CinemaError
 import com.example.ui.theme.CinemaSuccess
@@ -94,14 +100,23 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextSecondary
 import com.example.util.Formatters
 
+private enum class SubtitleSheetTab(val labelRes: Int) {
+  TRACKS(R.string.label_tracks),
+  STYLE(R.string.label_style),
+  TRANSCRIPT(R.string.label_transcript)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubtitleControlSheet(
   uiState: PlayerUiState,
-  currentPositionMs: Long,
+  effectivePrefs: SubtitleStylePrefs,
+  positionState: LongState,
   onDismiss: () -> Unit,
   onSelectTrack: (Long?) -> Unit,
   onGenerateEnglish: () -> Unit,
+  onOpenLanguages: () -> Unit,
+  onOpenTranslateLanguages: () -> Unit,
   onTranslateToArabic: (Long?) -> Unit,
   onCancelTranslation: () -> Unit,
   onDismissTranslation: () -> Unit,
@@ -111,19 +126,16 @@ fun SubtitleControlSheet(
   onDeleteTrack: (Long) -> Unit,
   onAdjustSync: (Long) -> Unit,
   onResetSync: () -> Unit,
-  onFontSizeChange: (Float) -> Unit,
+  onFontSizePreview: (Float) -> Unit,
+  onFontSizeCommit: (Float) -> Unit,
   onColorPresetChange: (SubtitleColorPreset) -> Unit,
   onBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
-  onBottomMarginChange: (Float) -> Unit,
+  onBottomMarginPreview: (Float) -> Unit,
+  onBottomMarginCommit: (Float) -> Unit,
   onSeekToCue: (Long) -> Unit
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var selectedTab by remember { mutableIntStateOf(0) }
-  val tabs = listOf(
-    stringResource(R.string.label_tracks),
-    stringResource(R.string.label_style),
-    stringResource(R.string.label_transcript)
-  )
+  var selectedTab by remember { mutableStateOf(SubtitleSheetTab.TRACKS) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -137,42 +149,45 @@ fun SubtitleControlSheet(
         .padding(bottom = 20.dp)
     ) {
       TabRow(
-        selectedTabIndex = selectedTab,
+        selectedTabIndex = selectedTab.ordinal,
         containerColor = Color.Transparent,
         contentColor = ElectricCyan,
         indicator = { tabPositions ->
-          if (selectedTab < tabPositions.size) {
+          if (selectedTab.ordinal < tabPositions.size) {
             TabRowDefaults.SecondaryIndicator(
-              modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+              modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab.ordinal]),
               color = ElectricCyan
             )
           }
         }
       ) {
-        tabs.forEachIndexed { idx, title ->
+        SubtitleSheetTab.entries.forEach { tab ->
+          val isSelected = selectedTab == tab
           Tab(
-            selected = selectedTab == idx,
-            onClick = { selectedTab = idx },
+            selected = isSelected,
+            onClick = { selectedTab = tab },
             text = {
               Text(
-                text = title,
-                color = if (selectedTab == idx) ElectricCyan else TextSecondary,
-                fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal
+                text = stringResource(tab.labelRes),
+                color = if (isSelected) ElectricCyan else TextSecondary,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
               )
             },
-            modifier = Modifier.testTag("subtitle_sheet_tab_$idx")
+            modifier = Modifier.testTag("subtitle_sheet_tab_${tab.ordinal}")
           )
         }
       }
 
       when (selectedTab) {
-        0 -> TracksTabContent(
+        SubtitleSheetTab.TRACKS -> TracksTabContent(
           uiState = uiState,
           onSelectTrack = onSelectTrack,
           onGenerateEnglish = {
             onGenerateEnglish()
             onDismiss()
           },
+          onOpenLanguages = onOpenLanguages,
+          onOpenTranslateLanguages = onOpenTranslateLanguages,
           onTranslateToArabic = onTranslateToArabic,
           onCancelTranslation = onCancelTranslation,
           onDismissTranslation = onDismissTranslation,
@@ -182,21 +197,23 @@ fun SubtitleControlSheet(
           onDeleteTrack = onDeleteTrack
         )
 
-        1 -> StyleAndSyncTabContent(
-          prefs = uiState.prefs,
-          isRtl = uiState.activeTrackLanguage == "ar",
+        SubtitleSheetTab.STYLE -> StyleAndSyncTabContent(
+          prefs = effectivePrefs,
+          isRtl = SttLanguageCatalog.isRtlLanguage(uiState.activeTrackLanguage),
           onAdjustSync = onAdjustSync,
           onResetSync = onResetSync,
-          onFontSizeChange = onFontSizeChange,
+          onFontSizePreview = onFontSizePreview,
+          onFontSizeCommit = onFontSizeCommit,
           onColorPresetChange = onColorPresetChange,
           onBackgroundStyleChange = onBackgroundStyleChange,
-          onBottomMarginChange = onBottomMarginChange
+          onBottomMarginPreview = onBottomMarginPreview,
+          onBottomMarginCommit = onBottomMarginCommit
         )
 
-        2 -> TranscriptTabContent(
+        SubtitleSheetTab.TRANSCRIPT -> TranscriptTabContent(
           cues = uiState.cues,
-          isRtl = uiState.activeTrackLanguage == "ar",
-          currentPositionMs = currentPositionMs,
+          isRtl = SttLanguageCatalog.isRtlLanguage(uiState.activeTrackLanguage),
+          positionState = positionState,
           syncOffsetMs = uiState.prefs.syncOffsetMs,
           onSeekToCue = { cueStartMs ->
             onSeekToCue((cueStartMs + uiState.prefs.syncOffsetMs).coerceAtLeast(0L))
@@ -213,6 +230,8 @@ private fun TracksTabContent(
   uiState: PlayerUiState,
   onSelectTrack: (Long?) -> Unit,
   onGenerateEnglish: () -> Unit,
+  onOpenLanguages: () -> Unit,
+  onOpenTranslateLanguages: () -> Unit,
   onTranslateToArabic: (Long?) -> Unit,
   onCancelTranslation: () -> Unit,
   onDismissTranslation: () -> Unit,
@@ -221,6 +240,7 @@ private fun TracksTabContent(
   onShareSrt: (Long) -> Unit,
   onDeleteTrack: (Long) -> Unit
 ) {
+  val activeLang = SttLanguageCatalog.findByCode(uiState.prefs.selectedSttLanguageCode)
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -228,31 +248,48 @@ private fun TracksTabContent(
       .verticalScroll(rememberScrollState()),
     verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
-    Button(
-      onClick = onGenerateEnglish,
-      shape = RoundedCornerShape(12.dp),
-      colors = ButtonDefaults.buttonColors(
-        containerColor = ElectricCyan,
-        contentColor = OnElectricCyan
-      ),
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(48.dp)
-        .testTag("sheet_generate_subtitles_button")
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
     ) {
-      Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-      Spacer(Modifier.width(8.dp))
-      Text(
-        text = if (uiState.tracks.isEmpty()) {
-          stringResource(R.string.action_generate_subtitles)
-        } else {
-          "Regenerate English Subtitles"
-        },
-        fontWeight = FontWeight.SemiBold
-      )
+      Button(
+        onClick = onGenerateEnglish,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ElectricCyan,
+          contentColor = OnElectricCyan
+        ),
+        modifier = Modifier
+          .weight(1f)
+          .height(48.dp)
+          .testTag("sheet_generate_subtitles_button")
+      ) {
+        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(
+          text = "Generate ${activeLang.displayName}",
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1
+        )
+      }
+      OutlinedButton(
+        onClick = onOpenLanguages,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = Modifier
+          .height(48.dp)
+          .testTag("sheet_open_languages_button")
+      ) {
+        Icon(Icons.Rounded.Language, contentDescription = stringResource(R.string.title_offline_languages), tint = ElectricCyan, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(activeLang.shortTag, color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+      }
     }
 
-    // Translate to Arabic action + live progress
+    // Translate to selected target language + manual download picker
+    val targetLang = TranslationLanguageCatalog.findByCode(uiState.prefs.selectedTranslateLanguageCode)
     val trState = uiState.translationState
     val showTrCard = trState !is TranslationState.Idle && when (trState) {
       is TranslationState.DownloadingModel -> trState.videoUri == uiState.videoUri
@@ -269,32 +306,52 @@ private fun TracksTabContent(
         onDismiss = onDismissTranslation
       )
     } else {
-      val englishTrackId = uiState.firstTranslatableEnglishTrackId
-      OutlinedButton(
-        onClick = { onTranslateToArabic(englishTrackId) },
-        enabled = englishTrackId != null,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(
-          1.dp,
-          if (englishTrackId != null) ElectricCyan.copy(alpha = 0.65f) else HairlineBorder
-        ),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(48.dp)
-          .testTag("translate_to_arabic_button")
+      val sourceTrackId = uiState.firstTranslatableTrackId
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
       ) {
-        Icon(
-          Icons.Rounded.Translate,
-          contentDescription = null,
-          tint = if (englishTrackId != null) ElectricCyan else TextSecondary,
-          modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-          text = "Translate Subtitles to Arabic (العربية)",
-          color = if (englishTrackId != null) ElectricCyan else TextSecondary,
-          fontWeight = FontWeight.Medium
-        )
+        OutlinedButton(
+          onClick = { onTranslateToArabic(sourceTrackId) },
+          enabled = sourceTrackId != null,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(
+            1.dp,
+            if (sourceTrackId != null) ElectricCyan.copy(alpha = 0.65f) else HairlineBorder
+          ),
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .testTag("translate_to_target_button")
+        ) {
+          Icon(
+            Icons.Rounded.Translate,
+            contentDescription = null,
+            tint = if (sourceTrackId != null) ElectricCyan else TextSecondary,
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(Modifier.width(7.dp))
+          Text(
+            text = "Translate to ${targetLang.displayName}",
+            color = if (sourceTrackId != null) ElectricCyan else TextSecondary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+          )
+        }
+        OutlinedButton(
+          onClick = onOpenTranslateLanguages,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+          modifier = Modifier
+            .height(48.dp)
+            .testTag("sheet_open_translate_languages_button")
+        ) {
+          Icon(Icons.Rounded.Translate, contentDescription = "Choose translation language", tint = ElectricCyan, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(targetLang.shortTag, color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        }
       }
     }
 
@@ -370,11 +427,11 @@ private fun TracksTabContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End
           ) {
-            if (track.languageCode != "ar") {
+            if (TranslationLanguageCatalog.normalizeCode(track.languageCode) != targetLang.code) {
               TextButton(onClick = { onTranslateToArabic(track.id) }) {
                 Icon(Icons.Rounded.Translate, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("AR", color = ElectricCyan, fontSize = 12.sp)
+                Text(targetLang.shortTag, color = ElectricCyan, fontSize = 12.sp)
               }
             }
             TextButton(onClick = { onExportSrt(track.id) }) {
@@ -431,7 +488,7 @@ private fun TranslationProgressCard(
           )
           Spacer(Modifier.width(10.dp))
           Column(modifier = Modifier.weight(1f)) {
-            Text("Preparing Arabic translator…", style = MaterialTheme.typography.labelLarge)
+            Text("Preparing ${state.targetLanguageLabel} translator…", style = MaterialTheme.typography.labelLarge)
             Text("One-time on-device model download (~30 MB)", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), color = TextSecondary)
           }
           IconButton(onClick = onCancel) {
@@ -446,7 +503,7 @@ private fun TranslationProgressCard(
             Icon(Icons.Rounded.Translate, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-              text = "Translating to Arabic (${state.done}/${state.total})",
+              text = "Translating to ${state.targetLanguageLabel} (${state.done}/${state.total})",
               style = MaterialTheme.typography.labelLarge,
               modifier = Modifier.weight(1f)
             )
@@ -475,7 +532,7 @@ private fun TranslationProgressCard(
           Icon(Icons.Rounded.Check, null, tint = CinemaSuccess, modifier = Modifier.size(20.dp))
           Spacer(Modifier.width(8.dp))
           Text(
-            text = "Arabic subtitles ready (${state.cueCount} cues)",
+            text = "${state.targetLanguageLabel} subtitles ready (${state.cueCount} cues)",
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.weight(1f)
           )
@@ -549,10 +606,12 @@ private fun StyleAndSyncTabContent(
   isRtl: Boolean,
   onAdjustSync: (Long) -> Unit,
   onResetSync: () -> Unit,
-  onFontSizeChange: (Float) -> Unit,
+  onFontSizePreview: (Float) -> Unit,
+  onFontSizeCommit: (Float) -> Unit,
   onColorPresetChange: (SubtitleColorPreset) -> Unit,
   onBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
-  onBottomMarginChange: (Float) -> Unit
+  onBottomMarginPreview: (Float) -> Unit,
+  onBottomMarginCommit: (Float) -> Unit
 ) {
   Column(
     modifier = Modifier
@@ -609,7 +668,8 @@ private fun StyleAndSyncTabContent(
       }
       Slider(
         value = prefs.fontSizeSp,
-        onValueChange = onFontSizeChange,
+        onValueChange = onFontSizePreview,
+        onValueChangeFinished = { onFontSizeCommit(prefs.fontSizeSp) },
         valueRange = 14f..32f,
         colors = SliderDefaults.colors(
           thumbColor = ElectricCyan,
@@ -671,7 +731,8 @@ private fun StyleAndSyncTabContent(
       }
       Slider(
         value = prefs.bottomMarginDp,
-        onValueChange = onBottomMarginChange,
+        onValueChange = onBottomMarginPreview,
+        onValueChangeFinished = { onBottomMarginCommit(prefs.bottomMarginDp) },
         valueRange = 16f..140f,
         colors = SliderDefaults.colors(
           thumbColor = ElectricCyan,
@@ -713,7 +774,7 @@ private fun SyncStepButton(
 private fun TranscriptTabContent(
   cues: List<TimedCue>,
   isRtl: Boolean,
-  currentPositionMs: Long,
+  positionState: LongState,
   syncOffsetMs: Long,
   onSeekToCue: (Long) -> Unit
 ) {
@@ -726,7 +787,7 @@ private fun TranscriptTabContent(
       contentAlignment = Alignment.Center
     ) {
       Text(
-        text = "No active subtitle track.\nGenerate English subtitles, translate to Arabic, or import an .SRT file to browse cues.",
+        text = "No active subtitle track.\nGenerate subtitles offline, translate to any downloaded language, or import an .SRT file.",
         style = MaterialTheme.typography.bodyMedium,
         color = TextSecondary,
         textAlign = TextAlign.Center
@@ -735,8 +796,13 @@ private fun TranscriptTabContent(
     return
   }
 
-  val adjustedPos = currentPositionMs - syncOffsetMs
-  val activeIndex = cues.indexOfFirst { adjustedPos in it.startMs..it.endMs }
+  // derivedStateOf prevents full transcript list recomposition on ticks within the same cue
+  val activeIndex by remember(cues, syncOffsetMs) {
+    derivedStateOf {
+      val adjustedPos = positionState.longValue - syncOffsetMs
+      cues.indexOfFirst { adjustedPos in it.startMs..it.endMs }
+    }
+  }
   val listState = rememberLazyListState()
 
   LaunchedEffect(activeIndex) {
@@ -753,8 +819,12 @@ private fun TranscriptTabContent(
       .padding(horizontal = 14.dp, vertical = 8.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp)
   ) {
-    items(cues, key = { it.index }) { cue ->
-      val isCurrent = cue.index == activeIndex
+    itemsIndexed(
+      items = cues,
+      key = { _, cue -> cue.index },
+      contentType = { _, _ -> "cue_row" }
+    ) { listIndex, cue ->
+      val isCurrent = listIndex == activeIndex
       Surface(
         shape = RoundedCornerShape(10.dp),
         color = if (isCurrent) CyanMuted.copy(alpha = 0.55f) else SlateSurface,
@@ -793,10 +863,13 @@ private fun TranscriptTabContent(
 @Composable
 fun PlaybackSpeedSheet(
   currentSpeed: Float,
-  onSelectSpeed: (Float) -> Unit,
+  onLiveSpeedPreview: (Float) -> Unit,
+  onCommitSpeed: (Float) -> Unit,
   onDismiss: () -> Unit
 ) {
-  val presets = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+  val presets = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f) }
+  var localSpeed by remember(currentSpeed) { mutableFloatStateOf(currentSpeed) }
+
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     containerColor = ObsidianSurface,
@@ -816,14 +889,21 @@ fun PlaybackSpeedSheet(
       ) {
         Text(stringResource(R.string.label_playback_speed), style = MaterialTheme.typography.titleMedium)
         Text(
-          text = Formatters.formatSpeed(currentSpeed),
+          text = Formatters.formatSpeed(localSpeed),
           style = MonoTimeStyle.copy(fontSize = 15.sp),
           color = ElectricCyan
         )
       }
       Slider(
-        value = currentSpeed,
-        onValueChange = { onSelectSpeed((kotlin.math.round(it * 20f) / 20f).coerceIn(0.5f, 2.0f)) },
+        value = localSpeed,
+        onValueChange = {
+          val snapped = (kotlin.math.round(it * 20f) / 20f).coerceIn(0.5f, 2.0f)
+          localSpeed = snapped
+          onLiveSpeedPreview(snapped)
+        },
+        onValueChangeFinished = {
+          onCommitSpeed(localSpeed)
+        },
         valueRange = 0.5f..2.0f,
         colors = SliderDefaults.colors(
           thumbColor = ElectricCyan,
@@ -836,13 +916,16 @@ fun PlaybackSpeedSheet(
         horizontalArrangement = Arrangement.spacedBy(5.dp)
       ) {
         presets.forEach { speed ->
-          val selected = kotlin.math.abs(currentSpeed - speed) < 0.02f
+          val selected = kotlin.math.abs(localSpeed - speed) < 0.02f
           Surface(
             modifier = Modifier
               .weight(1f)
               .height(48.dp)
               .clip(RoundedCornerShape(10.dp))
-              .clickable { onSelectSpeed(speed) },
+              .clickable {
+                localSpeed = speed
+                onCommitSpeed(speed)
+              },
             shape = RoundedCornerShape(10.dp),
             color = if (selected) CyanMuted else SlateElevated,
             border = BorderStroke(1.dp, if (selected) ElectricCyan else HairlineBorder)

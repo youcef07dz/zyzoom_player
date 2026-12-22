@@ -63,11 +63,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +91,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -97,8 +103,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.model.AspectRatioMode
+import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
 import com.example.data.model.TranscriptionState
+import com.example.data.subtitle.SttLanguageCatalog
 import com.example.ui.components.TranscriptionStatusBanner
 import com.example.ui.theme.CyanMuted
 import com.example.ui.theme.ElectricCyan
@@ -112,8 +120,13 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class GestureHudMode { NONE, BRIGHTNESS, VOLUME, SEEK, SKIP_BACK, SKIP_FWD, ASPECT }
-private enum class ActiveDrag { NONE, BRIGHTNESS, VOLUME, SEEK }
+private fun resolvePlaybackPhase(player: Player): PlaybackPhase = when {
+  player.playbackState == Player.STATE_ENDED -> PlaybackPhase.ENDED
+  player.playbackState == Player.STATE_BUFFERING -> PlaybackPhase.BUFFERING
+  player.playbackState == Player.STATE_IDLE -> PlaybackPhase.PREPARING
+  player.isPlaying -> PlaybackPhase.PLAYING
+  else -> PlaybackPhase.PAUSED
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -122,6 +135,8 @@ fun PlayerScreen(
   onBack: () -> Unit,
   onSaveProgress: (Long, Long) -> Unit,
   onGenerateEnglishSubtitles: () -> Unit,
+  onOpenLanguages: () -> Unit,
+  onOpenTranslateLanguages: () -> Unit,
   onCancelTranscription: () -> Unit,
   onDismissTranscription: () -> Unit,
   onTranslateToArabic: (Long?) -> Unit,
@@ -142,35 +157,31 @@ fun PlayerScreen(
 ) {
   val context = LocalContext.current
   val view = LocalView.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val activity = remember(context) { context.findActivity() }
   val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
   val maxVolume = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-  var controlsVisible by remember { mutableStateOf(true) }
-  var isLocked by remember { mutableStateOf(false) }
+  var chromeState by remember { mutableStateOf<PlayerChromeState>(PlayerChromeState.ControlsVisible) }
   var aspectMode by remember { mutableStateOf(AspectRatioMode.FIT) }
-  var showSubtitleSheet by remember { mutableStateOf(false) }
-  var showSpeedSheet by remember { mutableStateOf(false) }
+  var sheetState by remember { mutableStateOf<PlayerSheetState>(PlayerSheetState.None) }
   var isLandscapeForced by remember { mutableStateOf(false) }
 
-  var isPlaying by remember { mutableStateOf(true) }
-  var isBuffering by remember { mutableStateOf(false) }
-  var durationMs by remember { mutableLongStateOf(0L) }
-  var currentPositionMs by remember { mutableLongStateOf(0L) }
+  var playbackPhase by remember { mutableStateOf(PlaybackPhase.PREPARING) }
+  val durationState = remember { mutableLongStateOf(0L) }
+  // Isolated state holder: NEVER read .longValue at the root PlayerScreen scope!
+  // Only SubtitleOverlayLayer and the scrubber read it, eliminating 8+ full-screen recompositions/sec.
+  val positionState = remember { mutableLongStateOf(0L) }
   var hasAppliedInitialSeek by remember { mutableStateOf(false) }
   var interactionTick by remember { mutableLongStateOf(0L) }
 
-  // Gesture HUD state
-  var hudMode by remember { mutableStateOf(GestureHudMode.NONE) }
-  var hudLevel by remember { mutableFloatStateOf(0f) }
-  var hudLabel by remember { mutableStateOf("") }
-  var hudTriggerKey by remember { mutableLongStateOf(0L) }
+  // Explicit transient HUD state machine
+  var hudState by remember { mutableStateOf<GestureHudState>(GestureHudState.Hidden) }
+  var hudEventSeq by remember { mutableLongStateOf(0L) }
 
-  // Keep latest locked state accessible inside single pointerInput without restarting gesture detector
-  val latestLocked = remember { mutableStateOf(isLocked) }
-  latestLocked.value = isLocked
-  val latestDuration = remember { mutableLongStateOf(durationMs) }
-  latestDuration.longValue = durationMs
+  val latestChromeState by rememberUpdatedState(chromeState)
+  val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
+  val latestOnBack by rememberUpdatedState(onBack)
 
   val exoPlayer = remember(uiState.videoUri) {
     ExoPlayer.Builder(context).build().apply {
@@ -180,9 +191,22 @@ fun PlayerScreen(
     }
   }
 
+  // Live local preview of subtitle style while dragging sliders (zero disk thrash)
+  var previewFontSizeSp by remember(uiState.prefs.fontSizeSp) { mutableFloatStateOf(uiState.prefs.fontSizeSp) }
+  var previewBottomMarginDp by remember(uiState.prefs.bottomMarginDp) { mutableFloatStateOf(uiState.prefs.bottomMarginDp) }
+  val effectivePrefs by remember(uiState.prefs) {
+    derivedStateOf {
+      uiState.prefs.copy(
+        fontSizeSp = previewFontSizeSp,
+        bottomMarginDp = previewBottomMarginDp
+      )
+    }
+  }
+
   LaunchedEffect(uiState.initialPositionMs, exoPlayer) {
     if (!hasAppliedInitialSeek && uiState.initialPositionMs > 2_000L) {
       exoPlayer.seekTo(uiState.initialPositionMs)
+      positionState.longValue = uiState.initialPositionMs
       hasAppliedInitialSeek = true
     }
   }
@@ -191,9 +215,36 @@ fun PlayerScreen(
     exoPlayer.playbackParameters = PlaybackParameters(uiState.prefs.defaultPlaybackSpeed)
   }
 
+  // Pause & save automatically when app goes to background; restore system UI on exit
+  DisposableEffect(lifecycleOwner, exoPlayer) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+        if (exoPlayer.isPlaying) exoPlayer.pause()
+        latestOnSaveProgress(
+          exoPlayer.currentPosition.coerceAtLeast(0L),
+          exoPlayer.duration.coerceAtLeast(0L)
+        )
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
+  // Keep screen on only while actively playing to save battery when paused
+  DisposableEffect(view, activity, playbackPhase.isPlaying) {
+    val window = activity?.window
+    if (playbackPhase.isPlaying) {
+      window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose {}
+  }
+
   DisposableEffect(view, activity) {
     val window = activity?.window
-    window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     val insetsController = window?.let { WindowCompat.getInsetsController(it, view) }
     insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     insetsController?.hide(WindowInsetsCompat.Type.systemBars())
@@ -213,62 +264,85 @@ fun PlayerScreen(
   DisposableEffect(exoPlayer) {
     val listener = object : Player.Listener {
       override fun onIsPlayingChanged(playing: Boolean) {
-        isPlaying = playing
+        playbackPhase = resolvePlaybackPhase(exoPlayer)
       }
 
       override fun onPlaybackStateChanged(playbackState: Int) {
-        isBuffering = playbackState == Player.STATE_BUFFERING
+        playbackPhase = resolvePlaybackPhase(exoPlayer)
         val dur = exoPlayer.duration
-        if (dur > 0) durationMs = dur
+        if (dur > 0) durationState.longValue = dur
       }
     }
     exoPlayer.addListener(listener)
+    playbackPhase = resolvePlaybackPhase(exoPlayer)
     onDispose {
-      onSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
+      latestOnSaveProgress(
+        exoPlayer.currentPosition.coerceAtLeast(0L),
+        exoPlayer.duration.coerceAtLeast(0L)
+      )
       exoPlayer.removeListener(listener)
       exoPlayer.release()
     }
   }
 
-  // Adaptive polling: only poll fast when subtitles are active or controls are visible
-  val needsFastPolling = controlsVisible || uiState.cues.isNotEmpty() || showSubtitleSheet
-  LaunchedEffect(exoPlayer, isPlaying, needsFastPolling) {
+  // Adaptive polling: fast only when subtitles or controls need it, ultra-light otherwise
+  val hasActiveCues = uiState.cues.isNotEmpty()
+  val needsFastPolling = playbackPhase.isPlaying && (
+    chromeState.areControlsVisible || hasActiveCues || sheetState == PlayerSheetState.Subtitles
+    )
+  LaunchedEffect(exoPlayer, playbackPhase.isPlaying, needsFastPolling) {
     while (true) {
       val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
       val dur = exoPlayer.duration.coerceAtLeast(0L)
-      currentPositionMs = pos
-      if (dur > 0) durationMs = dur
-      delay(if (isPlaying && needsFastPolling) 120L else 400L)
+      if (positionState.longValue != pos) positionState.longValue = pos
+      if (dur > 0 && durationState.longValue != dur) durationState.longValue = dur
+      if (!playbackPhase.isPlaying) break
+      delay(if (needsFastPolling) 110L else 450L)
     }
   }
 
-  LaunchedEffect(exoPlayer, isPlaying) {
-    while (isPlaying) {
+  LaunchedEffect(exoPlayer, playbackPhase.isPlaying) {
+    while (playbackPhase.isPlaying) {
       delay(5_000L)
-      onSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
+      latestOnSaveProgress(
+        exoPlayer.currentPosition.coerceAtLeast(0L),
+        exoPlayer.duration.coerceAtLeast(0L)
+      )
     }
   }
 
-  LaunchedEffect(controlsVisible, isPlaying, isLocked, showSubtitleSheet, showSpeedSheet, interactionTick) {
-    if (controlsVisible && isPlaying && !isLocked && !showSubtitleSheet && !showSpeedSheet) {
+  LaunchedEffect(chromeState, playbackPhase.isPlaying, sheetState, interactionTick) {
+    if (chromeState == PlayerChromeState.ControlsVisible &&
+      playbackPhase.isPlaying &&
+      sheetState == PlayerSheetState.None
+    ) {
       delay(3_200L)
-      controlsVisible = false
+      chromeState = chromeState.autoHide()
     }
   }
 
-  LaunchedEffect(hudTriggerKey) {
-    if (hudMode != GestureHudMode.NONE) {
-      delay(750L)
-      hudMode = GestureHudMode.NONE
+  // Auto-hide HUD only once dragging finishes (no coroutine restart on every pixel moved!)
+  val hudDismissKey = when (val state = hudState) {
+    is GestureHudState.Skip -> state.eventSeq
+    is GestureHudState.AspectRatio -> state.eventSeq
+    else -> state.shouldAutoDismiss
+  }
+  LaunchedEffect(hudState.shouldAutoDismiss, hudDismissKey) {
+    if (hudState.shouldAutoDismiss) {
+      delay(700L)
+      hudState = GestureHudState.Hidden
     }
   }
 
   BackHandler {
-    if (isLocked) {
-      controlsVisible = true
+    if (chromeState.isLocked) {
+      chromeState = PlayerChromeState.Locked(showUnlockButton = true)
     } else {
-      onSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
-      onBack()
+      latestOnSaveProgress(
+        exoPlayer.currentPosition.coerceAtLeast(0L),
+        exoPlayer.duration.coerceAtLeast(0L)
+      )
+      latestOnBack()
     }
   }
 
@@ -285,6 +359,10 @@ fun PlayerScreen(
     else -> Modifier.fillMaxSize()
   }
 
+  val displayTitle = remember(uiState.videoTitle) {
+    uiState.videoTitle.substringBeforeLast('.')
+  }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -299,23 +377,20 @@ fun PlayerScreen(
         factory = { ctx ->
           PlayerView(ctx).apply {
             useController = false
-            keepScreenOn = true
+            keepScreenOn = false
             player = exoPlayer
             setResizeMode(resizeMode)
           }
         },
         update = { playerView ->
           if (playerView.player !== exoPlayer) playerView.player = exoPlayer
-          playerView.resizeMode = resizeMode
+          if (playerView.resizeMode != resizeMode) playerView.resizeMode = resizeMode
         },
         modifier = aspectModifier
       )
     }
 
-    // Unified ultra-responsive 0ms gesture handler:
-    // - Single tap toggles controls INSTANTLY (no 300ms doubleTapTimeout stall!)
-    // - Rapid second tap on left/right edge (< 230ms) skips -10s / +10s
-    // - Vertical drag left/right adjusts brightness/volume; horizontal drag seeks
+    // Unified ultra-responsive 0ms gesture handler
     Box(
       modifier = Modifier
         .fillMaxSize()
@@ -328,13 +403,9 @@ fun PlayerScreen(
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val startPosPx = down.position
-            var dragMode = ActiveDrag.NONE
+            var gesture: ActiveTouchGesture = ActiveTouchGesture.None
             var totalDragX = 0f
             var totalDragY = 0f
-            var startSeekMs = 0L
-            var pendingSeekMs = 0L
-            var startBrightness = 0.5f
-            var startVolume = 0
             val isRightSide = startPosPx.x >= size.width / 2f
             val isEdgeZone = startPosPx.x < size.width * 0.35f || startPosPx.x > size.width * 0.65f
 
@@ -350,112 +421,121 @@ fun PlayerScreen(
               totalDragX += delta.x
               totalDragY += delta.y
 
-              if (!latestLocked.value && dragMode == ActiveDrag.NONE) {
+              if (!latestChromeState.isLocked && gesture is ActiveTouchGesture.None) {
                 if (abs(totalDragX) > touchSlop || abs(totalDragY) > touchSlop) {
-                  dragMode = if (abs(totalDragX) > abs(totalDragY) * 1.15f) {
-                    startSeekMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    pendingSeekMs = startSeekMs
-                    ActiveDrag.SEEK
+                  gesture = if (abs(totalDragX) > abs(totalDragY) * 1.15f) {
+                    val startSeekMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    ActiveTouchGesture.Seek(startMs = startSeekMs, pendingMs = startSeekMs)
                   } else if (isRightSide) {
-                    startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                    ActiveDrag.VOLUME
+                    ActiveTouchGesture.Volume(
+                      startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    )
                   } else {
                     val currentBright = activity?.window?.attributes?.screenBrightness ?: -1f
-                    startBrightness = if (currentBright in 0f..1f) {
+                    val startBrightness = if (currentBright in 0f..1f) {
                       currentBright
                     } else {
                       runCatching {
                         Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
                       }.getOrDefault(0.5f)
                     }
-                    ActiveDrag.BRIGHTNESS
+                    ActiveTouchGesture.Brightness(startLevel = startBrightness)
                   }
                 }
               }
 
-              when (dragMode) {
-                ActiveDrag.SEEK -> {
+              when (val active = gesture) {
+                is ActiveTouchGesture.Seek -> {
                   change.consume()
-                  val maxDur = latestDuration.longValue.coerceAtLeast(0L)
+                  val maxDur = durationState.longValue.coerceAtLeast(0L)
                   val deltaMs = ((totalDragX / size.width.coerceAtLeast(1)) * 90_000f).toLong()
-                  pendingSeekMs = (startSeekMs + deltaMs).coerceIn(0L, maxDur)
-                  hudMode = GestureHudMode.SEEK
-                  hudLabel = "${Formatters.formatDelta(pendingSeekMs - startSeekMs)}   ${Formatters.formatDuration(pendingSeekMs)} / ${Formatters.formatDuration(maxDur)}"
-                  hudTriggerKey++
+                  val targetMs = (active.startMs + deltaMs).coerceIn(0L, maxDur)
+                  active.pendingMs = targetMs
+                  hudState = GestureHudState.Seek(
+                    deltaMs = targetMs - active.startMs,
+                    targetMs = targetMs,
+                    durationMs = maxDur,
+                    isDragging = true
+                  )
                 }
 
-                ActiveDrag.VOLUME -> {
+                is ActiveTouchGesture.Volume -> {
                   change.consume()
                   val fractionDelta = -totalDragY / (size.height * 0.6f)
-                  val targetFloat = (startVolume.toFloat() / maxVolume + fractionDelta).coerceIn(0f, 1f)
+                  val targetFloat = (active.startVolume.toFloat() / maxVolume + fractionDelta).coerceIn(0f, 1f)
                   audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (targetFloat * maxVolume).roundToInt(), 0)
-                  hudMode = GestureHudMode.VOLUME
-                  hudLevel = targetFloat
-                  hudLabel = "${(targetFloat * 100).roundToInt()}%"
-                  hudTriggerKey++
+                  hudState = GestureHudState.Volume(level = targetFloat, isDragging = true)
                 }
 
-                ActiveDrag.BRIGHTNESS -> {
+                is ActiveTouchGesture.Brightness -> {
                   change.consume()
                   val fractionDelta = -totalDragY / (size.height * 0.6f)
-                  val targetBright = (startBrightness + fractionDelta).coerceIn(0.02f, 1f)
+                  val targetBright = (active.startLevel + fractionDelta).coerceIn(0.02f, 1f)
                   activity?.window?.let { win ->
                     val attrs = win.attributes
                     attrs.screenBrightness = targetBright
                     win.attributes = attrs
                   }
-                  hudMode = GestureHudMode.BRIGHTNESS
-                  hudLevel = targetBright
-                  hudLabel = "${(targetBright * 100).roundToInt()}%"
-                  hudTriggerKey++
+                  hudState = GestureHudState.Brightness(level = targetBright, isDragging = true)
                 }
 
-                ActiveDrag.NONE -> Unit
+                ActiveTouchGesture.None -> Unit
               }
             }
 
-            // Finger lifted
-            if (dragMode == ActiveDrag.SEEK) {
-              exoPlayer.seekTo(pendingSeekMs)
-              currentPositionMs = pendingSeekMs
-            } else if (dragMode == ActiveDrag.NONE) {
-              val now = System.currentTimeMillis()
-              if (!latestLocked.value && isEdgeZone && (now - lastTapTimeMs) <= doubleTapWindowMs && lastTapRight == isRightSide) {
-                // Double-tap skip!
-                val delta = if (isRightSide) 10_000L else -10_000L
-                val maxDur = latestDuration.longValue.coerceAtLeast(0L)
-                val target = (exoPlayer.currentPosition + delta).coerceIn(0L, maxDur)
-                exoPlayer.seekTo(target)
-                currentPositionMs = target
-                hudMode = if (isRightSide) GestureHudMode.SKIP_FWD else GestureHudMode.SKIP_BACK
-                hudLabel = if (isRightSide) "+10s" else "−10s"
-                hudTriggerKey++
-                lastTapTimeMs = 0L
-              } else {
-                // 0ms INSTANT toggle!
-                controlsVisible = !controlsVisible
-                if (controlsVisible) interactionTick++
-                lastTapTimeMs = now
-                lastTapRight = isRightSide
+            when (val finished = gesture) {
+              is ActiveTouchGesture.Seek -> {
+                exoPlayer.seekTo(finished.pendingMs)
+                positionState.longValue = finished.pendingMs
+                hudState = hudState.settled()
+              }
+
+              is ActiveTouchGesture.Volume,
+              is ActiveTouchGesture.Brightness -> {
+                hudState = hudState.settled()
+              }
+
+              ActiveTouchGesture.None -> {
+                val now = System.currentTimeMillis()
+                if (!latestChromeState.isLocked &&
+                  isEdgeZone &&
+                  (now - lastTapTimeMs) <= doubleTapWindowMs &&
+                  lastTapRight == isRightSide
+                ) {
+                  val delta = if (isRightSide) 10_000L else -10_000L
+                  val maxDur = durationState.longValue.coerceAtLeast(0L)
+                  val target = (exoPlayer.currentPosition + delta).coerceIn(0L, maxDur)
+                  exoPlayer.seekTo(target)
+                  positionState.longValue = target
+                  hudEventSeq++
+                  hudState = GestureHudState.Skip(forward = isRightSide, eventSeq = hudEventSeq)
+                  lastTapTimeMs = 0L
+                } else {
+                  val nextChrome = latestChromeState.toggleOnTap()
+                  chromeState = nextChrome
+                  if (nextChrome.areControlsVisible) interactionTick++
+                  lastTapTimeMs = now
+                  lastTapRight = isRightSide
+                }
               }
             }
           }
         }
     )
 
-    // Isolated live subtitle overlay
+    // Isolated live subtitle overlay: only recomposes when active cue text changes!
     SubtitleOverlayLayer(
       cues = uiState.cues,
-      currentPositionMs = currentPositionMs,
-      prefs = uiState.prefs,
-      isRtl = uiState.activeTrackLanguage == "ar",
-      controlsVisible = controlsVisible && !isLocked,
+      positionState = positionState,
+      prefs = effectivePrefs,
+      isRtl = SttLanguageCatalog.isRtlLanguage(uiState.activeTrackLanguage),
+      controlsVisible = chromeState.areControlsVisible,
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .windowInsetsPadding(WindowInsets.navigationBars)
     )
 
-    if (isBuffering) {
+    if (playbackPhase.isBuffering) {
       CircularProgressIndicator(
         color = ElectricCyan,
         strokeWidth = 2.5.dp,
@@ -466,45 +546,45 @@ fun PlayerScreen(
     }
 
     GestureHudOverlay(
-      mode = hudMode,
-      level = hudLevel,
-      label = hudLabel,
+      state = hudState,
       modifier = Modifier.align(Alignment.Center)
     )
 
     // Screen lock unlock button
-    if (isLocked) {
-      AnimatedVisibility(
-        visible = controlsVisible,
-        enter = fadeIn(tween(90)),
-        exit = fadeOut(tween(120)),
-        modifier = Modifier
-          .align(Alignment.CenterStart)
-          .padding(start = 16.dp)
+    val lockedChrome = chromeState as? PlayerChromeState.Locked
+    AnimatedVisibility(
+      visible = lockedChrome?.showUnlockButton == true,
+      enter = fadeIn(tween(90)),
+      exit = fadeOut(tween(120)),
+      modifier = Modifier
+        .align(Alignment.CenterStart)
+        .padding(start = 16.dp)
+    ) {
+      Surface(
+        shape = CircleShape,
+        color = OledBlack.copy(alpha = 0.82f),
+        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f))
       ) {
-        Surface(
-          shape = CircleShape,
-          color = OledBlack.copy(alpha = 0.8f),
-          border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f))
+        IconButton(
+          onClick = {
+            chromeState = chromeState.unlock()
+            interactionTick++
+          },
+          modifier = Modifier.testTag("player_unlock_button")
         ) {
-          IconButton(
-            onClick = { isLocked = false },
-            modifier = Modifier.testTag("player_unlock_button")
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.LockOpen,
-              contentDescription = stringResource(R.string.cd_unlock),
-              tint = ElectricCyan,
-              modifier = Modifier.size(20.dp)
-            )
-          }
+          Icon(
+            imageVector = Icons.Rounded.LockOpen,
+            contentDescription = stringResource(R.string.cd_unlock),
+            tint = ElectricCyan,
+            modifier = Modifier.size(20.dp)
+          )
         }
       }
     }
 
     // Crisp fast top & bottom control bars
     AnimatedVisibility(
-      visible = controlsVisible && !isLocked,
+      visible = chromeState.areControlsVisible,
       enter = fadeIn(tween(90)),
       exit = fadeOut(tween(130)),
       modifier = Modifier.fillMaxSize()
@@ -517,7 +597,7 @@ fun PlayerScreen(
             .align(Alignment.TopCenter)
             .background(
               Brush.verticalGradient(
-                listOf(OledBlack.copy(alpha = 0.86f), Color.Transparent)
+                listOf(OledBlack.copy(alpha = 0.88f), Color.Transparent)
               )
             )
             .windowInsetsPadding(WindowInsets.statusBars)
@@ -526,8 +606,11 @@ fun PlayerScreen(
         ) {
           IconButton(
             onClick = {
-              onSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
-              onBack()
+              latestOnSaveProgress(
+                exoPlayer.currentPosition.coerceAtLeast(0L),
+                exoPlayer.duration.coerceAtLeast(0L)
+              )
+              latestOnBack()
             },
             modifier = Modifier.testTag("player_back_button")
           ) {
@@ -540,18 +623,30 @@ fun PlayerScreen(
           }
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = uiState.videoTitle.substringBeforeLast('.'),
+              text = displayTitle,
               style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 18.sp),
               color = Color.White,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
             )
-            if (uiState.activeTrackId != null) {
-              Text(
-                text = "${uiState.activeTrackLanguage.uppercase()} CC${if (uiState.prefs.syncOffsetMs != 0L) " · ${Formatters.formatSyncOffset(uiState.prefs.syncOffsetMs)}" else ""}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = ElectricCyan
-              )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              if (uiState.activeTrackId != null) {
+                Text(
+                  text = "${uiState.activeTrackLanguage.uppercase()} CC${if (uiState.prefs.syncOffsetMs != 0L) " · ${Formatters.formatSyncOffset(uiState.prefs.syncOffsetMs)}" else ""}",
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                  color = ElectricCyan
+                )
+              }
+              if (aspectMode != AspectRatioMode.FIT) {
+                Text(
+                  text = aspectMode.label,
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                  color = Color.White.copy(alpha = 0.7f)
+                )
+              }
             }
           }
           IconButton(
@@ -577,21 +672,23 @@ fun PlayerScreen(
             onClick = {
               interactionTick++
               aspectMode = aspectMode.next()
-              hudMode = GestureHudMode.ASPECT
-              hudLabel = aspectMode.label
-              hudTriggerKey++
+              hudEventSeq++
+              hudState = GestureHudState.AspectRatio(mode = aspectMode, eventSeq = hudEventSeq)
             },
             modifier = Modifier.testTag("player_aspect_button")
           ) {
             Icon(
               imageVector = Icons.Rounded.AspectRatio,
               contentDescription = stringResource(R.string.cd_aspect_ratio),
-              tint = Color.White,
+              tint = if (aspectMode != AspectRatioMode.FIT) ElectricCyan else Color.White,
               modifier = Modifier.size(20.dp)
             )
           }
           IconButton(
-            onClick = { isLocked = true },
+            onClick = {
+              sheetState = PlayerSheetState.None
+              chromeState = chromeState.lock()
+            },
             modifier = Modifier.testTag("player_lock_button")
           ) {
             Icon(
@@ -606,19 +703,19 @@ fun PlayerScreen(
         // Compact Bottom Control Bar
         PlayerBottomControls(
           uiState = uiState,
-          currentPositionMs = currentPositionMs,
-          durationMs = durationMs,
-          isPlaying = isPlaying,
+          positionState = positionState,
+          durationState = durationState,
+          isPlaying = playbackPhase.isPlaying,
           onSeek = { targetMs ->
             interactionTick++
             exoPlayer.seekTo(targetMs)
-            currentPositionMs = targetMs
+            positionState.longValue = targetMs
           },
           onSkipBy = { deltaMs ->
             interactionTick++
-            val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
+            val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, durationState.longValue.coerceAtLeast(0L))
             exoPlayer.seekTo(target)
-            currentPositionMs = target
+            positionState.longValue = target
           },
           onTogglePlay = {
             interactionTick++
@@ -626,11 +723,11 @@ fun PlayerScreen(
           },
           onOpenSpeed = {
             interactionTick++
-            showSpeedSheet = true
+            sheetState = PlayerSheetState.Speed
           },
           onOpenSubtitles = {
             interactionTick++
-            showSubtitleSheet = true
+            sheetState = PlayerSheetState.Subtitles
           },
           onAutoSubClick = {
             interactionTick++
@@ -646,57 +743,76 @@ fun PlayerScreen(
     }
   }
 
-  if (showSubtitleSheet) {
-    SubtitleControlSheet(
-      uiState = uiState,
-      currentPositionMs = currentPositionMs,
-      onDismiss = { showSubtitleSheet = false },
-      onSelectTrack = onSelectTrack,
-      onGenerateEnglish = onGenerateEnglishSubtitles,
-      onTranslateToArabic = onTranslateToArabic,
-      onCancelTranslation = onCancelTranslation,
-      onDismissTranslation = onDismissTranslation,
-      onImportSrt = onImportSrtClick,
-      onExportSrt = onExportSrt,
-      onShareSrt = onShareSrt,
-      onDeleteTrack = onDeleteTrack,
-      onAdjustSync = onAdjustSync,
-      onResetSync = onResetSync,
-      onFontSizeChange = onFontSizeChange,
-      onColorPresetChange = onColorPresetChange,
-      onBackgroundStyleChange = onBackgroundStyleChange,
-      onBottomMarginChange = onBottomMarginChange,
-      onSeekToCue = { targetMs ->
-        exoPlayer.seekTo(targetMs)
-        currentPositionMs = targetMs
-      }
-    )
-  }
+  when (sheetState) {
+    PlayerSheetState.Subtitles -> {
+      SubtitleControlSheet(
+        uiState = uiState,
+        effectivePrefs = effectivePrefs,
+        positionState = positionState,
+        onDismiss = { sheetState = PlayerSheetState.None },
+        onSelectTrack = onSelectTrack,
+        onGenerateEnglish = onGenerateEnglishSubtitles,
+        onOpenLanguages = onOpenLanguages,
+        onOpenTranslateLanguages = onOpenTranslateLanguages,
+        onTranslateToArabic = onTranslateToArabic,
+        onCancelTranslation = onCancelTranslation,
+        onDismissTranslation = onDismissTranslation,
+        onImportSrt = onImportSrtClick,
+        onExportSrt = onExportSrt,
+        onShareSrt = onShareSrt,
+        onDeleteTrack = onDeleteTrack,
+        onAdjustSync = onAdjustSync,
+        onResetSync = onResetSync,
+        onFontSizePreview = { previewFontSizeSp = it },
+        onFontSizeCommit = onFontSizeChange,
+        onColorPresetChange = onColorPresetChange,
+        onBackgroundStyleChange = onBackgroundStyleChange,
+        onBottomMarginPreview = { previewBottomMarginDp = it },
+        onBottomMarginCommit = onBottomMarginChange,
+        onSeekToCue = { targetMs ->
+          exoPlayer.seekTo(targetMs)
+          positionState.longValue = targetMs
+        }
+      )
+    }
 
-  if (showSpeedSheet) {
-    PlaybackSpeedSheet(
-      currentSpeed = uiState.prefs.defaultPlaybackSpeed,
-      onSelectSpeed = onPlaybackSpeedChange,
-      onDismiss = { showSpeedSheet = false }
-    )
+    PlayerSheetState.Speed -> {
+      PlaybackSpeedSheet(
+        currentSpeed = uiState.prefs.defaultPlaybackSpeed,
+        onLiveSpeedPreview = { speed ->
+          exoPlayer.playbackParameters = PlaybackParameters(speed)
+        },
+        onCommitSpeed = { speed ->
+          exoPlayer.playbackParameters = PlaybackParameters(speed)
+          onPlaybackSpeedChange(speed)
+        },
+        onDismiss = { sheetState = PlayerSheetState.None }
+      )
+    }
+
+    PlayerSheetState.None -> Unit
   }
 }
 
 @Composable
 private fun SubtitleOverlayLayer(
   cues: List<TimedCue>,
-  currentPositionMs: Long,
-  prefs: com.example.data.model.SubtitleStylePrefs,
+  positionState: LongState,
+  prefs: SubtitleStylePrefs,
   isRtl: Boolean,
   controlsVisible: Boolean,
   modifier: Modifier = Modifier
 ) {
-  val activeCue = remember(cues, currentPositionMs, prefs.syncOffsetMs) {
-    findActiveCue(cues, currentPositionMs - prefs.syncOffsetMs)
+  // derivedStateOf ensures StyledSubtitleText recomposes ONLY when the cue text actually changes!
+  val activeCueText by remember(cues, prefs.syncOffsetMs) {
+    derivedStateOf {
+      findActiveCue(cues, positionState.longValue - prefs.syncOffsetMs)?.text
+    }
   }
-  if (activeCue != null) {
+  val text = activeCueText
+  if (text != null) {
     StyledSubtitleText(
-      text = activeCue.text,
+      text = text,
       prefs = prefs,
       isRtl = isRtl,
       modifier = modifier.padding(
@@ -710,8 +826,8 @@ private fun SubtitleOverlayLayer(
 @Composable
 private fun PlayerBottomControls(
   uiState: PlayerUiState,
-  currentPositionMs: Long,
-  durationMs: Long,
+  positionState: LongState,
+  durationState: LongState,
   isPlaying: Boolean,
   onSeek: (Long) -> Unit,
   onSkipBy: (Long) -> Unit,
@@ -723,20 +839,11 @@ private fun PlayerBottomControls(
   onDismissTranscription: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  var isDragging by remember { mutableStateOf(false) }
-  var dragFraction by remember { mutableFloatStateOf(0f) }
-
-  val displayedFraction = if (isDragging) {
-    dragFraction
-  } else if (durationMs > 0) {
-    (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-  } else 0f
-
   Column(
     modifier = modifier
       .background(
         Brush.verticalGradient(
-          listOf(Color.Transparent, OledBlack.copy(alpha = 0.9f))
+          listOf(Color.Transparent, OledBlack.copy(alpha = 0.92f))
         )
       )
       .windowInsetsPadding(WindowInsets.navigationBars)
@@ -750,47 +857,12 @@ private fun PlayerBottomControls(
       modifier = Modifier.padding(bottom = 4.dp)
     )
 
-    // Slimmer Scrubber Row
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Text(
-        text = Formatters.formatDuration(
-          if (isDragging) (dragFraction * durationMs).toLong() else currentPositionMs
-        ),
-        style = MonoTimeStyle.copy(fontSize = 11.sp),
-        color = ElectricCyan
-      )
-      Slider(
-        value = displayedFraction,
-        onValueChange = {
-          isDragging = true
-          dragFraction = it
-        },
-        onValueChangeFinished = {
-          isDragging = false
-          if (durationMs > 0) {
-            onSeek((dragFraction * durationMs).toLong())
-          }
-        },
-        colors = SliderDefaults.colors(
-          thumbColor = ElectricCyan,
-          activeTrackColor = ElectricCyan,
-          inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-        ),
-        modifier = Modifier
-          .weight(1f)
-          .height(32.dp)
-          .padding(horizontal = 8.dp)
-          .testTag("player_seek_slider")
-      )
-      Text(
-        text = Formatters.formatDuration(durationMs),
-        style = MonoTimeStyle.copy(fontSize = 11.sp),
-        color = Color.White.copy(alpha = 0.85f)
-      )
-    }
+    // Isolated scrubber row: ONLY this row reads positionState / durationState
+    ScrubberRow(
+      positionState = positionState,
+      durationState = durationState,
+      onSeek = onSeek
+    )
 
     // Compact Controls Row (all touch targets >= 48.dp)
     Row(
@@ -901,6 +973,7 @@ private fun PlayerBottomControls(
               color = ElectricCyan
             )
           } else {
+            val activeLang = SttLanguageCatalog.findByCode(uiState.prefs.selectedSttLanguageCode)
             Icon(
               imageVector = Icons.Rounded.AutoAwesome,
               contentDescription = stringResource(R.string.action_generate_subtitles),
@@ -908,7 +981,11 @@ private fun PlayerBottomControls(
               modifier = Modifier.size(15.dp)
             )
             Text(
-              text = stringResource(R.string.action_auto_sub),
+              text = if (activeLang.code == "en") {
+                stringResource(R.string.action_auto_sub)
+              } else {
+                "Sub · ${activeLang.shortTag}"
+              },
               style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
               fontWeight = FontWeight.Bold,
               color = OnElectricCyan
@@ -921,97 +998,169 @@ private fun PlayerBottomControls(
 }
 
 @Composable
+private fun ScrubberRow(
+  positionState: LongState,
+  durationState: LongState,
+  onSeek: (Long) -> Unit
+) {
+  var scrubberState by remember { mutableStateOf<ScrubberState>(ScrubberState.Idle) }
+
+  val currentPositionMs = positionState.longValue
+  val durationMs = durationState.longValue
+  val dragging = scrubberState as? ScrubberState.Dragging
+  val displayedFraction = when {
+    dragging != null -> dragging.fraction
+    durationMs > 0 -> (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    else -> 0f
+  }
+
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Text(
+      text = Formatters.formatDuration(
+        if (dragging != null) (dragging.fraction * durationMs).toLong() else currentPositionMs
+      ),
+      style = MonoTimeStyle.copy(fontSize = 11.sp),
+      color = ElectricCyan
+    )
+    Slider(
+      value = displayedFraction,
+      onValueChange = { scrubberState = ScrubberState.Dragging(it) },
+      onValueChangeFinished = {
+        val finished = (scrubberState as? ScrubberState.Dragging)?.fraction
+        scrubberState = ScrubberState.Idle
+        if (finished != null && durationMs > 0) {
+          onSeek((finished * durationMs).toLong())
+        }
+      },
+      colors = SliderDefaults.colors(
+        thumbColor = ElectricCyan,
+        activeTrackColor = ElectricCyan,
+        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+      ),
+      modifier = Modifier
+        .weight(1f)
+        .height(32.dp)
+        .padding(horizontal = 8.dp)
+        .testTag("player_seek_slider")
+    )
+    Text(
+      text = Formatters.formatDuration(durationMs),
+      style = MonoTimeStyle.copy(fontSize = 11.sp),
+      color = Color.White.copy(alpha = 0.85f)
+    )
+  }
+}
+
+@Composable
 private fun GestureHudOverlay(
-  mode: GestureHudMode,
-  level: Float,
-  label: String,
+  state: GestureHudState,
   modifier: Modifier = Modifier
 ) {
   AnimatedVisibility(
-    visible = mode != GestureHudMode.NONE,
+    visible = state !is GestureHudState.Hidden,
     enter = fadeIn(tween(80)),
     exit = fadeOut(tween(110)),
     modifier = modifier
   ) {
     Surface(
       shape = RoundedCornerShape(14.dp),
-      color = OledBlack.copy(alpha = 0.82f),
+      color = OledBlack.copy(alpha = 0.84f),
       border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
     ) {
-      when (mode) {
-        GestureHudMode.BRIGHTNESS, GestureHudMode.VOLUME -> {
-          Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-          ) {
-            Icon(
-              imageVector = if (mode == GestureHudMode.BRIGHTNESS) {
-                Icons.Rounded.Brightness6
-              } else {
-                Icons.AutoMirrored.Rounded.VolumeUp
-              },
-              contentDescription = null,
-              tint = ElectricCyan,
-              modifier = Modifier.size(20.dp)
-            )
-            Box(
-              modifier = Modifier
-                .width(5.dp)
-                .height(72.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = 0.2f)),
-              contentAlignment = Alignment.BottomCenter
-            ) {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .fillMaxHeight(level.coerceIn(0f, 1f))
-                  .clip(RoundedCornerShape(3.dp))
-                  .background(ElectricCyan)
-              )
-            }
-            Text(text = label, style = MonoTimeStyle.copy(fontSize = 11.sp), color = Color.White)
-          }
+      when (state) {
+        is GestureHudState.Brightness -> {
+          HudMeterContent(
+            icon = Icons.Rounded.Brightness6,
+            level = state.level,
+            label = state.label
+          )
         }
 
-        GestureHudMode.SEEK -> {
+        is GestureHudState.Volume -> {
+          HudMeterContent(
+            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+            level = state.level,
+            label = state.label
+          )
+        }
+
+        is GestureHudState.Seek -> {
           Text(
-            text = label,
+            text = state.label,
             style = MonoTimeStyle.copy(fontSize = 14.sp),
             color = ElectricCyan,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
           )
         }
 
-        GestureHudMode.SKIP_BACK, GestureHudMode.SKIP_FWD -> {
+        is GestureHudState.Skip -> {
           Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
           ) {
             Icon(
-              imageVector = if (mode == GestureHudMode.SKIP_FWD) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+              imageVector = if (state.forward) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
               contentDescription = null,
               tint = ElectricCyan,
               modifier = Modifier.size(20.dp)
             )
-            Text(text = label, style = MonoTimeStyle.copy(fontSize = 14.sp), color = Color.White)
+            Text(text = state.label, style = MonoTimeStyle.copy(fontSize = 14.sp), color = Color.White)
           }
         }
 
-        GestureHudMode.ASPECT -> {
+        is GestureHudState.AspectRatio -> {
           Text(
-            text = "Aspect: $label",
+            text = state.label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
             color = ElectricCyan,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
           )
         }
 
-        GestureHudMode.NONE -> Unit
+        GestureHudState.Hidden -> Unit
       }
     }
+  }
+}
+
+@Composable
+private fun HudMeterContent(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  level: Float,
+  label: String
+) {
+  Column(
+    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = ElectricCyan,
+      modifier = Modifier.size(20.dp)
+    )
+    Box(
+      modifier = Modifier
+        .width(5.dp)
+        .height(72.dp)
+        .clip(RoundedCornerShape(3.dp))
+        .background(Color.White.copy(alpha = 0.2f)),
+      contentAlignment = Alignment.BottomCenter
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .fillMaxHeight(level.coerceIn(0f, 1f))
+          .clip(RoundedCornerShape(3.dp))
+          .background(ElectricCyan)
+      )
+    }
+    Text(text = label, style = MonoTimeStyle.copy(fontSize = 11.sp), color = Color.White)
   }
 }
 

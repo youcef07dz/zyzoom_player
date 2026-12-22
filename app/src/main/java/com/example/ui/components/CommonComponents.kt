@@ -190,7 +190,7 @@ fun TranscriptionStatusBanner(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = stringResource(R.string.status_preparing_model),
+                text = "Preparing ${state.languageLabel} engine…",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
               )
@@ -283,7 +283,7 @@ fun TranscriptionStatusBanner(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "${state.cueCount} English cues ready",
+                text = "${state.cueCount} ${state.languageLabel} cues ready",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
               )

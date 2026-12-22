@@ -18,7 +18,13 @@ import com.example.data.model.ViewMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
+import com.example.data.subtitle.LanguageModelState
 import com.example.data.subtitle.OfflineSttEngine
+import com.example.data.subtitle.SttLanguageCatalog
+import com.example.data.subtitle.TranslationLanguageCatalog
+import com.example.data.subtitle.TranslationModelManager
+import com.example.data.subtitle.TranslationModelState
+import com.example.data.subtitle.VoskModelManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -43,6 +49,13 @@ enum class LibraryTab(val label: String) {
   SUBTITLES("Subtitles")
 }
 
+enum class VideoQuickFilter(val label: String) {
+  ALL("All"),
+  SUBTITLED("CC"),
+  UNWATCHED("New"),
+  IN_PROGRESS("Watching")
+}
+
 @Immutable
 data class FolderNavNode(
   val rootTreeUri: String,
@@ -59,28 +72,55 @@ data class PendingSrtExport(
 )
 
 @Immutable
+sealed interface LibrarySyncState {
+  data object LoadingCache : LibrarySyncState
+  data class NeedsPermission(val hasCachedContent: Boolean) : LibrarySyncState
+  data class Scanning(val hasCachedContent: Boolean) : LibrarySyncState
+  data object Ready : LibrarySyncState
+
+  val isScanning: Boolean get() = this is Scanning
+  val hasLoadedCache: Boolean get() = this !is LoadingCache
+}
+
+@Immutable
+sealed interface FolderLoadState {
+  data object Idle : FolderLoadState
+  data class Loading(val folderUri: String) : FolderLoadState
+  data object Ready : FolderLoadState
+
+  val isLoading: Boolean get() = this is Loading
+}
+
+@Immutable
+sealed interface LibraryNavigationMode {
+  data object Videos : LibraryNavigationMode
+  data object FoldersRoot : LibraryNavigationMode
+  data class FolderDetail(val breadcrumb: List<FolderNavNode>) : LibraryNavigationMode {
+    val currentNode: FolderNavNode get() = breadcrumb.last()
+  }
+}
+
+@Immutable
 data class LibraryUiState(
   val activeTab: LibraryTab = LibraryTab.LIBRARY,
-  val breadcrumb: List<FolderNavNode> = emptyList(),
+  val navigationMode: LibraryNavigationMode = LibraryNavigationMode.FoldersRoot,
+  val syncState: LibrarySyncState = LibrarySyncState.LoadingCache,
+  val folderLoadState: FolderLoadState = FolderLoadState.Idle,
   val hasVideoPermission: Boolean = false,
-  val hasLoadedCache: Boolean = false,
-  val isScanningDevice: Boolean = false,
   val rootFolders: List<FolderBrowserItem> = emptyList(),
   val allVideos: List<VideoBrowserItem> = emptyList(),
   val currentSubfolders: List<FolderBrowserItem> = emptyList(),
   val currentVideos: List<VideoBrowserItem> = emptyList(),
   val recentVideos: List<VideoBrowserItem> = emptyList(),
   val subtitleTracks: List<SubtitleTrackOverview> = emptyList(),
-  val isLoadingFolder: Boolean = false,
   val isSearchOpen: Boolean = false,
   val searchQuery: String = "",
+  val activeFilter: VideoQuickFilter = VideoQuickFilter.ALL,
   val prefs: SubtitleStylePrefs = SubtitleStylePrefs(),
-  val transcriptionState: TranscriptionState = TranscriptionState.Idle
-) {
-  val isInsideFolder: Boolean get() = breadcrumb.isNotEmpty()
-  val currentFolderNode: FolderNavNode? get() = breadcrumb.lastOrNull()
-  val isVideosOnlyMode: Boolean get() = prefs.libraryDisplayMode == LibraryDisplayMode.VIDEOS
-}
+  val transcriptionState: TranscriptionState = TranscriptionState.Idle,
+  val languageModelStates: Map<String, LanguageModelState> = emptyMap(),
+  val translationModelStates: Map<String, TranslationModelState> = emptyMap()
+)
 
 sealed interface LibraryEvent {
   data class ShowToast(val message: String) : LibraryEvent
@@ -94,7 +134,9 @@ class LibraryViewModel(
   private val mediaRepo: MediaLibraryRepository,
   private val subtitleRepo: SubtitleRepository,
   private val prefsRepo: PreferencesRepository,
-  private val sttEngine: OfflineSttEngine
+  private val sttEngine: OfflineSttEngine,
+  private val modelManager: VoskModelManager,
+  private val translationModelManager: TranslationModelManager
 ) : ViewModel() {
 
   private val _activeTab = MutableStateFlow(LibraryTab.LIBRARY)
@@ -104,9 +146,10 @@ class LibraryViewModel(
   private val _isScanningDevice = MutableStateFlow(false)
   private val _safSubfolders = MutableStateFlow<List<FolderBrowserItem>>(emptyList())
   private val _safVideos = MutableStateFlow<List<VideoBrowserItem>>(emptyList())
-  private val _isLoadingFolder = MutableStateFlow(false)
+  private val _folderLoadState = MutableStateFlow<FolderLoadState>(FolderLoadState.Idle)
   private val _isSearchOpen = MutableStateFlow(false)
   private val _searchQuery = MutableStateFlow("")
+  private val _quickFilter = MutableStateFlow(VideoQuickFilter.ALL)
 
   private val _events = MutableSharedFlow<LibraryEvent>()
   val events = _events.asSharedFlow()
@@ -114,6 +157,7 @@ class LibraryViewModel(
   private var latestTrackCounts: Map<String, Int> = emptyMap()
   private var mediaObserverJob: Job? = null
   private var activeScanJob: Job? = null
+  private var folderLoadJob: Job? = null
   private val _pendingExport = MutableStateFlow<PendingSrtExport?>(null)
   val pendingExport: StateFlow<PendingSrtExport?> = _pendingExport.asStateFlow()
 
@@ -130,9 +174,9 @@ class LibraryViewModel(
     _breadcrumb,
     _safSubfolders,
     _safVideos,
-    _isLoadingFolder
-  ) { tab, crumb, subfolders, videos, loading ->
-    NavSlice(tab, crumb, subfolders, videos, loading)
+    _folderLoadState
+  ) { tab, crumb, subfolders, videos, folderLoadState ->
+    NavSlice(tab, crumb, subfolders, videos, folderLoadState)
   }
 
   private val cachedLibraryFlow = combine(
@@ -155,9 +199,10 @@ class LibraryViewModel(
   private val queryFlow = combine(
     _isSearchOpen,
     _searchQuery,
+    _quickFilter,
     prefsRepo.prefsFlow
-  ) { open, q, prefs ->
-    Triple(open, q, prefs)
+  ) { open, q, filter, prefs ->
+    QuerySlice(open, q, filter, prefs)
   }
 
   val uiState: StateFlow<LibraryUiState> = combine(
@@ -165,12 +210,21 @@ class LibraryViewModel(
     cachedLibraryFlow,
     statusFlow,
     queryFlow,
-    combine(subtitleRepo.allTrackOverviews, sttEngine.state) { t, s -> t to s }
+    combine(
+      subtitleRepo.allTrackOverviews,
+      sttEngine.state,
+      modelManager.modelStates,
+      translationModelManager.modelStates
+    ) { t, s, m, tm -> SubSttSlice(t, s, m, tm) }
   ) { nav, cache, status, qState, subAndStt ->
     val (hasPerm, loadedCache, scanning) = status
-    val (searchOpen, rawQuery, prefs) = qState
-    val (tracks, sttState) = subAndStt
-    val query = rawQuery.trim().lowercase()
+    val query = qState.query.trim().lowercase()
+    val prefs = qState.prefs
+    val activeFilter = qState.filter
+    val tracks = subAndStt.tracks
+    val sttState = subAndStt.sttState
+    val modelStates = subAndStt.modelStates
+    val trModelStates = subAndStt.translationModelStates
 
     val mergedFolders = cache.autoFolders + cache.safFolders
     val filteredFolders = if (query.isEmpty()) mergedFolders else mergedFolders.filter {
@@ -178,7 +232,9 @@ class LibraryViewModel(
     }
 
     val filteredAllVideos = sortVideos(
-      if (query.isEmpty()) cache.deviceVideos else cache.deviceVideos.filter { matchesQuery(it, query) },
+      cache.deviceVideos.filter {
+        matchesFilter(it, activeFilter) && (query.isEmpty() || matchesQuery(it, query))
+      },
       prefs.sortOrder,
       prefs.sortDirection
     )
@@ -196,7 +252,9 @@ class LibraryViewModel(
     }
 
     val filteredCurrentVideos = sortVideos(
-      if (query.isEmpty()) rawVideos else rawVideos.filter { matchesQuery(it, query) },
+      rawVideos.filter {
+        matchesFilter(it, activeFilter) && (query.isEmpty() || matchesQuery(it, query))
+      },
       prefs.sortOrder,
       prefs.sortDirection
     )
@@ -211,23 +269,42 @@ class LibraryViewModel(
         it.sampleText.lowercase().contains(query)
     }
 
+    val hasCachedContent = cache.autoFolders.isNotEmpty() ||
+      cache.safFolders.isNotEmpty() ||
+      cache.deviceVideos.isNotEmpty() ||
+      cache.recentVideos.isNotEmpty()
+    val syncState = when {
+      !loadedCache -> LibrarySyncState.LoadingCache
+      scanning -> LibrarySyncState.Scanning(hasCachedContent)
+      !hasPerm -> LibrarySyncState.NeedsPermission(hasCachedContent)
+      else -> LibrarySyncState.Ready
+    }
+
+    val navigationMode = when {
+      prefs.libraryDisplayMode == LibraryDisplayMode.VIDEOS -> LibraryNavigationMode.Videos
+      nav.crumb.isEmpty() -> LibraryNavigationMode.FoldersRoot
+      else -> LibraryNavigationMode.FolderDetail(nav.crumb)
+    }
+
     LibraryUiState(
       activeTab = nav.tab,
-      breadcrumb = nav.crumb,
+      navigationMode = navigationMode,
+      syncState = syncState,
+      folderLoadState = nav.folderLoadState,
       hasVideoPermission = hasPerm,
-      hasLoadedCache = loadedCache,
-      isScanningDevice = scanning,
       rootFolders = filteredFolders,
       allVideos = filteredAllVideos,
       currentSubfolders = filteredSubfolders,
       currentVideos = filteredCurrentVideos,
       recentVideos = filteredRecent,
       subtitleTracks = filteredTracks,
-      isLoadingFolder = nav.loading,
-      isSearchOpen = searchOpen,
-      searchQuery = rawQuery,
+      isSearchOpen = qState.isSearchOpen,
+      searchQuery = qState.query,
+      activeFilter = activeFilter,
       prefs = prefs,
-      transcriptionState = sttState
+      transcriptionState = sttState,
+      languageModelStates = modelStates,
+      translationModelStates = trModelStates
     )
   }
     .flowOn(Dispatchers.Default)
@@ -290,7 +367,7 @@ class LibraryViewModel(
   fun setLibraryDisplayMode(mode: LibraryDisplayMode) {
     viewModelScope.launch {
       if (mode == LibraryDisplayMode.VIDEOS) {
-        _breadcrumb.value = emptyList()
+        clearFolderNavigation()
       }
       prefsRepo.updateLibraryDisplayMode(mode)
     }
@@ -304,6 +381,10 @@ class LibraryViewModel(
 
   fun updateSearchQuery(query: String) {
     _searchQuery.value = query
+  }
+
+  fun setQuickFilter(filter: VideoQuickFilter) {
+    _quickFilter.value = if (_quickFilter.value == filter) VideoQuickFilter.ALL else filter
   }
 
   fun toggleViewMode() {
@@ -350,7 +431,7 @@ class LibraryViewModel(
     viewModelScope.launch {
       mediaRepo.removeLinkedFolder(treeUri)
       if (_breadcrumb.value.firstOrNull()?.rootTreeUri == treeUri) {
-        _breadcrumb.value = emptyList()
+        clearFolderNavigation()
       }
       _events.emit(LibraryEvent.ShowToast("Folder removed from library"))
     }
@@ -374,6 +455,7 @@ class LibraryViewModel(
 
   fun openRootFolder(folder: FolderBrowserItem) {
     if (folder.isMediaStoreBucket) {
+      cancelPendingFolderLoad()
       val node = FolderNavNode(
         rootTreeUri = folder.uri,
         folderUri = folder.uri,
@@ -383,6 +465,7 @@ class LibraryViewModel(
       )
       _safSubfolders.value = emptyList()
       _safVideos.value = emptyList()
+      _folderLoadState.value = FolderLoadState.Ready
       _breadcrumb.value = listOf(node)
     } else {
       val node = FolderNavNode(
@@ -412,9 +495,7 @@ class LibraryViewModel(
 
   fun navigateBreadcrumbTo(index: Int) {
     if (index < 0) {
-      _breadcrumb.value = emptyList()
-      _safSubfolders.value = emptyList()
-      _safVideos.value = emptyList()
+      clearFolderNavigation()
       return
     }
     val next = _breadcrumb.value.take(index + 1)
@@ -422,6 +503,9 @@ class LibraryViewModel(
     val target = next.lastOrNull() ?: return
     if (!target.isMediaStoreBucket) {
       loadSafNode(target)
+    } else {
+      cancelPendingFolderLoad()
+      _folderLoadState.value = FolderLoadState.Ready
     }
   }
 
@@ -429,37 +513,54 @@ class LibraryViewModel(
     val current = _breadcrumb.value
     if (current.isEmpty()) return false
     if (current.size == 1) {
-      _breadcrumb.value = emptyList()
-      _safSubfolders.value = emptyList()
-      _safVideos.value = emptyList()
+      clearFolderNavigation()
     } else {
       val parent = current.dropLast(1)
       _breadcrumb.value = parent
       val target = parent.last()
       if (!target.isMediaStoreBucket) {
         loadSafNode(target)
+      } else {
+        cancelPendingFolderLoad()
+        _folderLoadState.value = FolderLoadState.Ready
       }
     }
     return true
   }
 
+  private fun clearFolderNavigation() {
+    cancelPendingFolderLoad()
+    _breadcrumb.value = emptyList()
+    _safSubfolders.value = emptyList()
+    _safVideos.value = emptyList()
+    _folderLoadState.value = FolderLoadState.Idle
+  }
+
+  private fun cancelPendingFolderLoad() {
+    folderLoadJob?.cancel()
+    folderLoadJob = null
+  }
+
   private fun loadSafNode(node: FolderNavNode) {
-    viewModelScope.launch {
-      _isLoadingFolder.value = true
+    cancelPendingFolderLoad()
+    folderLoadJob = viewModelScope.launch {
+      _folderLoadState.value = FolderLoadState.Loading(node.folderUri)
       val contents = mediaRepo.loadFolderContents(
         rootTreeUriString = node.rootTreeUri,
         folderDocumentUriString = node.folderUri,
         folderDisplayPath = node.displayPath,
         subtitleCountMap = latestTrackCounts
       )
+      if (_breadcrumb.value.lastOrNull()?.folderUri != node.folderUri) return@launch
       _safSubfolders.value = contents.subfolders
       _safVideos.value = contents.videos
-      _isLoadingFolder.value = false
+      _folderLoadState.value = FolderLoadState.Ready
 
       contents.videos.forEach { video ->
+        if (_breadcrumb.value.lastOrNull()?.folderUri != node.folderUri) return@launch
         if (video.durationMs == 0L || video.width == 0) {
           val enriched = mediaRepo.enrichVideoMetadataIfNeeded(video.uri)
-          if (enriched != null) {
+          if (enriched != null && _breadcrumb.value.lastOrNull()?.folderUri == node.folderUri) {
             _safVideos.value = _safVideos.value.map { item ->
               if (item.uri == enriched.uri) {
                 item.copy(
@@ -493,7 +594,119 @@ class LibraryViewModel(
   }
 
   fun generateSubtitlesForVideo(videoUri: String, videoTitle: String) {
-    sttEngine.startEnglishTranscription(videoUri, videoTitle)
+    val selectedCode = uiState.value.prefs.selectedSttLanguageCode
+    if (!modelManager.isLanguageReady(selectedCode)) {
+      val lang = SttLanguageCatalog.findByCode(selectedCode)
+      viewModelScope.launch {
+        _events.emit(LibraryEvent.ShowToast("Download ${lang.displayName} in Languages first."))
+      }
+      return
+    }
+    sttEngine.startTranscription(videoUri, videoTitle, selectedCode)
+  }
+
+  fun selectSttLanguage(languageCode: String) {
+    viewModelScope.launch {
+      prefsRepo.updateSelectedSttLanguage(languageCode)
+      val lang = SttLanguageCatalog.findByCode(languageCode)
+      _events.emit(LibraryEvent.ShowToast("Auto-Sub language: ${lang.displayName}"))
+    }
+  }
+
+  fun downloadLanguage(languageCode: String) {
+    modelManager.startManualDownload(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedSttLanguage(lang.code)
+          _events.emit(
+            LibraryEvent.ShowToast("${lang.displayName} saved to ${lang.backupRelativePath} & ready")
+          )
+        }.onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Language download failed"))
+        }
+      }
+    }
+  }
+
+  fun cancelLanguageDownload(languageCode: String) {
+    modelManager.cancelDownload(languageCode)
+  }
+
+  fun unpackSavedLanguage(languageCode: String) {
+    modelManager.unpackSavedBackup(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedSttLanguage(lang.code)
+          _events.emit(LibraryEvent.ShowToast("${lang.displayName} unpacked & ready"))
+        }.onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Failed to unpack model"))
+        }
+      }
+    }
+  }
+
+  fun restoreLanguageFromZip(uri: Uri) {
+    viewModelScope.launch {
+      modelManager.restoreFromZipUri(uri)
+        .onSuccess { lang ->
+          prefsRepo.updateSelectedSttLanguage(lang.code)
+          _events.emit(LibraryEvent.ShowToast("Restored ${lang.displayName} offline model"))
+        }
+        .onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Could not restore language ZIP"))
+        }
+    }
+  }
+
+  fun deleteLanguage(languageCode: String, deleteBackup: Boolean) {
+    sttEngine.evictCachedModelIfIdle(languageCode)
+    modelManager.deleteModel(languageCode, deleteBackup) {
+      viewModelScope.launch {
+        if (uiState.value.prefs.selectedSttLanguageCode == languageCode) {
+          prefsRepo.updateSelectedSttLanguage("en")
+        }
+        val msg = if (deleteBackup) "Model and backup deleted" else "Cache removed (backup kept in Downloads)"
+        _events.emit(LibraryEvent.ShowToast(msg))
+      }
+    }
+  }
+
+  fun selectTranslateLanguage(languageCode: String) {
+    viewModelScope.launch {
+      val norm = TranslationLanguageCatalog.normalizeCode(languageCode)
+      prefsRepo.updateSelectedTranslateLanguage(norm)
+      val lang = TranslationLanguageCatalog.findByCode(norm)
+      _events.emit(LibraryEvent.ShowToast("Translate target: ${lang.displayName}"))
+    }
+  }
+
+  fun downloadTranslateLanguage(languageCode: String) {
+    translationModelManager.startManualDownload(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedTranslateLanguage(lang.code)
+          _events.emit(LibraryEvent.ShowToast("${lang.displayName} translation ready offline"))
+        }.onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Translation model download failed"))
+        }
+      }
+    }
+  }
+
+  fun cancelTranslateDownload(languageCode: String) {
+    translationModelManager.cancelDownload(languageCode)
+  }
+
+  fun deleteTranslateLanguage(languageCode: String) {
+    translationModelManager.deleteModel(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          _events.emit(LibraryEvent.ShowToast("Deleted ${lang.displayName} translation model"))
+        }.onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Failed to delete translation model"))
+        }
+      }
+    }
   }
 
   fun cancelTranscription() {
@@ -545,10 +758,25 @@ class LibraryViewModel(
     }
   }
 
+  private fun matchesFilter(video: VideoBrowserItem, filter: VideoQuickFilter): Boolean =
+    when (filter) {
+      VideoQuickFilter.ALL -> true
+      VideoQuickFilter.SUBTITLED -> video.hasSubtitles
+      VideoQuickFilter.UNWATCHED -> video.lastPositionMs <= 1_000L
+      VideoQuickFilter.IN_PROGRESS -> video.lastPositionMs > 1_000L && video.resumeProgress < 0.96f
+    }
+
   private fun matchesQuery(video: VideoBrowserItem, query: String): Boolean =
     video.title.lowercase().contains(query) ||
       video.extension.lowercase().contains(query) ||
       video.displayPath.lowercase().contains(query)
+
+  private data class QuerySlice(
+    val isSearchOpen: Boolean,
+    val query: String,
+    val filter: VideoQuickFilter,
+    val prefs: SubtitleStylePrefs
+  )
 
   private fun sortVideos(
     videos: List<VideoBrowserItem>,
@@ -572,7 +800,7 @@ class LibraryViewModel(
     val crumb: List<FolderNavNode>,
     val subfolders: List<FolderBrowserItem>,
     val videos: List<VideoBrowserItem>,
-    val loading: Boolean
+    val folderLoadState: FolderLoadState
   )
 
   private data class CachedLibrarySlice(
@@ -582,15 +810,31 @@ class LibraryViewModel(
     val recentVideos: List<VideoBrowserItem>
   )
 
+  private data class SubSttSlice(
+    val tracks: List<SubtitleTrackOverview>,
+    val sttState: TranscriptionState,
+    val modelStates: Map<String, LanguageModelState>,
+    val translationModelStates: Map<String, TranslationModelState>
+  )
+
   class Factory(
     private val mediaRepo: MediaLibraryRepository,
     private val subtitleRepo: SubtitleRepository,
     private val prefsRepo: PreferencesRepository,
-    private val sttEngine: OfflineSttEngine
+    private val sttEngine: OfflineSttEngine,
+    private val modelManager: VoskModelManager,
+    private val translationModelManager: TranslationModelManager
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return LibraryViewModel(mediaRepo, subtitleRepo, prefsRepo, sttEngine) as T
+      return LibraryViewModel(
+        mediaRepo,
+        subtitleRepo,
+        prefsRepo,
+        sttEngine,
+        modelManager,
+        translationModelManager
+      ) as T
     }
   }
 }
