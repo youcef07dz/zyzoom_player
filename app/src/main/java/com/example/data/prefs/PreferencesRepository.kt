@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.LibraryDisplayMode
 import com.example.data.model.SortDirection
 import com.example.data.model.SortOrder
 import com.example.data.model.SubtitleBackgroundStyle
@@ -30,6 +31,7 @@ class PreferencesRepository(private val context: Context) {
     val SORT_ORDER = stringPreferencesKey("sort_order")
     val SORT_DIRECTION = stringPreferencesKey("sort_direction")
     val VIEW_MODE = stringPreferencesKey("view_mode")
+    val LIBRARY_DISPLAY_MODE = stringPreferencesKey("library_display_mode")
   }
 
   val prefsFlow: Flow<SubtitleStylePrefs> = context.subFrameDataStore.data.map { prefs ->
@@ -49,7 +51,10 @@ class PreferencesRepository(private val context: Context) {
       sortDirection = prefs[Keys.SORT_DIRECTION]?.let { runCatching { SortDirection.valueOf(it) }.getOrNull() }
         ?: SortDirection.DESC,
       viewMode = prefs[Keys.VIEW_MODE]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() }
-        ?: ViewMode.LIST
+        ?: ViewMode.LIST,
+      libraryDisplayMode = prefs[Keys.LIBRARY_DISPLAY_MODE]
+        ?.let { runCatching { LibraryDisplayMode.valueOf(it) }.getOrNull() }
+        ?: LibraryDisplayMode.FOLDERS
     )
   }
 
@@ -87,5 +92,9 @@ class PreferencesRepository(private val context: Context) {
 
   suspend fun updateViewMode(mode: ViewMode) {
     context.subFrameDataStore.edit { it[Keys.VIEW_MODE] = mode.name }
+  }
+
+  suspend fun updateLibraryDisplayMode(mode: LibraryDisplayMode) {
+    context.subFrameDataStore.edit { it[Keys.LIBRARY_DISPLAY_MODE] = mode.name }
   }
 }

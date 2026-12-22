@@ -21,9 +21,16 @@ import com.example.data.model.DeviceScanResult
 import com.example.data.model.FolderBrowserItem
 import com.example.data.model.FolderContents
 import com.example.data.model.VideoBrowserItem
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
 class MediaLibraryRepository(
@@ -55,10 +62,18 @@ class MediaLibraryRepository(
     videoMetaDao.observeAll(),
     subtitleDao.observeTrackCountsByVideo()
   ) { folders, videos, counts ->
-    val countMap = counts.associate { it.videoUri to it.count }
+    val countMap = HashMap<String, Int>(counts.size)
+    for (row in counts) countMap[row.videoUri] = row.count
+
+    val subtitledByRoot = HashMap<String, Int>()
+    for (video in videos) {
+      val root = video.rootTreeUri ?: continue
+      if ((countMap[video.uri] ?: 0) > 0) {
+        subtitledByRoot[root] = (subtitledByRoot[root] ?: 0) + 1
+      }
+    }
+
     folders.map { folder ->
-      val folderVideos = videos.filter { it.rootTreeUri == folder.treeUri }
-      val subtitled = folderVideos.count { (countMap[it.uri] ?: 0) > 0 }
       FolderBrowserItem(
         uri = folder.treeUri,
         name = folder.displayName,
@@ -68,27 +83,111 @@ class MediaLibraryRepository(
         videoCount = folder.videoCount,
         subfolderCount = folder.subfolderCount,
         totalSizeBytes = folder.totalSizeBytes,
-        subtitledCount = subtitled,
+        subtitledCount = subtitledByRoot[folder.treeUri] ?: 0,
         lastScannedMs = folder.lastScannedMs,
         previewVideoUri = folder.previewVideoUri
       )
     }
-  }
+  }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+  val cachedDeviceVideosFlow: Flow<List<VideoBrowserItem>> = combine(
+    videoMetaDao.observeByParentPrefix("$MEDIASTORE_BUCKET_PREFIX%"),
+    subtitleDao.observeTrackCountsByVideo()
+  ) { videos, counts ->
+    val countMap = HashMap<String, Int>(counts.size)
+    for (row in counts) countMap[row.videoUri] = row.count
+    videos.map { it.toBrowserItem(countMap[it.uri] ?: 0) }
+  }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+  private val cachedDeviceEntitiesFlow: Flow<List<VideoMetaEntity>> =
+    videoMetaDao.observeByParentPrefix("$MEDIASTORE_BUCKET_PREFIX%")
+
+  val cachedAutoFoldersFlow: Flow<List<FolderBrowserItem>> = combine(
+    cachedDeviceEntitiesFlow,
+    subtitleDao.observeTrackCountsByVideo()
+  ) { videos, counts ->
+    val countMap = HashMap<String, Int>(counts.size)
+    for (row in counts) countMap[row.videoUri] = row.count
+    val bucketMap = linkedMapOf<String, BucketAccumulator>()
+
+    for (video in videos) {
+      val bucketUri = video.parentFolderUri
+      val name = video.folderName.ifBlank {
+        video.displayPath.substringAfterLast('/').ifBlank { "Videos" }
+      }
+      val acc = bucketMap.getOrPut(bucketUri) {
+        BucketAccumulator(
+          uri = bucketUri,
+          name = name,
+          displayPath = video.displayPath,
+          previewVideoUri = video.uri,
+          latestModifiedMs = video.lastModifiedMs
+        )
+      }
+      acc.videoCount++
+      acc.totalSizeBytes += video.sizeBytes
+      if ((countMap[video.uri] ?: 0) > 0) acc.subtitledCount++
+      if (video.lastModifiedMs > acc.latestModifiedMs) {
+        acc.latestModifiedMs = video.lastModifiedMs
+        acc.previewVideoUri = video.uri
+      }
+    }
+
+    bucketMap.values.map { acc ->
+      FolderBrowserItem(
+        uri = acc.uri,
+        name = acc.name,
+        isRootLink = false,
+        isMediaStoreBucket = true,
+        displayPath = acc.displayPath,
+        videoCount = acc.videoCount,
+        subfolderCount = 0,
+        totalSizeBytes = acc.totalSizeBytes,
+        subtitledCount = acc.subtitledCount,
+        lastScannedMs = acc.latestModifiedMs,
+        previewVideoUri = acc.previewVideoUri
+      )
+    }.sortedBy { it.name.lowercase() }
+  }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
   val recentVideosFlow: Flow<List<VideoBrowserItem>> = combine(
     videoMetaDao.observeRecent(),
     subtitleDao.observeTrackCountsByVideo()
   ) { videos, counts ->
-    val countMap = counts.associate { it.videoUri to it.count }
+    val countMap = HashMap<String, Int>(counts.size)
+    for (row in counts) countMap[row.videoUri] = row.count
     videos.map { it.toBrowserItem(countMap[it.uri] ?: 0) }
+  }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+  fun observeMediaStoreVideoChanges(): Flow<Unit> = callbackFlow {
+    val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+    } else {
+      MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    }
+    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+      override fun onChange(selfChange: Boolean) {
+        trySend(Unit)
+      }
+    }
+    context.contentResolver.registerContentObserver(collection, true, observer)
+    awaitClose {
+      runCatching { context.contentResolver.unregisterContentObserver(observer) }
+    }
   }
 
   fun observeVideoMeta(videoUri: String): Flow<VideoMetaEntity?> = videoMetaDao.observeByUri(videoUri)
 
-  suspend fun scanDeviceVideos(subtitleCountMap: Map<String, Int>): DeviceScanResult =
+  suspend fun scanDeviceVideos(): DeviceScanResult =
     withContext(Dispatchers.IO) {
       if (!hasVideoPermission(context)) {
-        return@withContext DeviceScanResult(emptyList(), emptyList())
+        return@withContext DeviceScanResult(0, 0, 0, 0, 0)
+      }
+
+      val existingList = videoMetaDao.getByParentPrefix("$MEDIASTORE_BUCKET_PREFIX%")
+      val existingByUri = HashMap<String, VideoMetaEntity>(existingList.size * 2)
+      for (entity in existingList) {
+        existingByUri[entity.uri] = entity
       }
 
       val projection = buildList {
@@ -115,8 +214,12 @@ class MediaLibraryRepository(
         MediaStore.Video.Media.EXTERNAL_CONTENT_URI
       }
 
-      val videos = mutableListOf<VideoBrowserItem>()
-      val bucketMap = linkedMapOf<String, BucketAccumulator>()
+      val toUpsert = ArrayList<VideoMetaEntity>()
+      val seenUris = HashSet<String>(existingList.size * 2)
+      val seenBuckets = HashSet<String>()
+      var addedCount = 0
+      var updatedCount = 0
+      var querySucceeded = false
 
       runCatching {
         context.contentResolver.query(
@@ -126,6 +229,7 @@ class MediaLibraryRepository(
           null,
           "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
         )?.use { cursor ->
+          querySucceeded = true
           val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
           val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
           val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
@@ -165,75 +269,78 @@ class MediaLibraryRepository(
             val bucketUri = "$MEDIASTORE_BUCKET_PREFIX$bucketId"
             val ext = name.substringAfterLast('.', "mp4").lowercase()
 
-            val existing = videoMetaDao.getByUri(uriStr)
-            val entity = existing?.copy(
-              parentFolderUri = bucketUri,
-              title = name,
-              extension = ext,
-              displayPath = cleanPath,
-              durationMs = if (durationMs > 0L) durationMs else existing.durationMs,
-              sizeBytes = if (sizeBytes > 0L) sizeBytes else existing.sizeBytes,
-              width = if (width > 0) width else existing.width,
-              height = if (height > 0) height else existing.height,
-              lastModifiedMs = if (dateModMs > 0L) dateModMs else existing.lastModifiedMs
-            ) ?: VideoMetaEntity(
-              uri = uriStr,
-              parentFolderUri = bucketUri,
-              rootTreeUri = null,
-              title = name,
-              extension = ext,
-              displayPath = cleanPath,
-              durationMs = durationMs,
-              sizeBytes = sizeBytes,
-              width = width,
-              height = height,
-              lastModifiedMs = dateModMs
-            )
-            videoMetaDao.upsert(entity)
+            seenUris.add(uriStr)
+            seenBuckets.add(bucketUri)
 
-            val subCount = subtitleCountMap[uriStr] ?: 0
-            videos.add(entity.toBrowserItem(subCount))
-
-            val acc = bucketMap.getOrPut(bucketUri) {
-              BucketAccumulator(
-                uri = bucketUri,
-                name = bucketName,
-                displayPath = cleanPath,
-                previewVideoUri = uriStr
+            val existing = existingByUri[uriStr]
+            if (existing == null) {
+              toUpsert.add(
+                VideoMetaEntity(
+                  uri = uriStr,
+                  parentFolderUri = bucketUri,
+                  rootTreeUri = null,
+                  title = name,
+                  extension = ext,
+                  displayPath = cleanPath,
+                  folderName = bucketName,
+                  durationMs = durationMs,
+                  sizeBytes = sizeBytes,
+                  width = width,
+                  height = height,
+                  lastModifiedMs = dateModMs
+                )
               )
+              addedCount++
+            } else {
+              val candidate = existing.copy(
+                parentFolderUri = bucketUri,
+                title = name,
+                extension = ext,
+                displayPath = cleanPath,
+                folderName = bucketName,
+                durationMs = if (durationMs > 0L) durationMs else existing.durationMs,
+                sizeBytes = if (sizeBytes > 0L) sizeBytes else existing.sizeBytes,
+                width = if (width > 0) width else existing.width,
+                height = if (height > 0) height else existing.height,
+                lastModifiedMs = if (dateModMs > 0L) dateModMs else existing.lastModifiedMs
+              )
+              if (candidate != existing) {
+                toUpsert.add(candidate)
+                updatedCount++
+              }
             }
-            acc.videoCount++
-            acc.totalSizeBytes += sizeBytes
-            if (subCount > 0) acc.subtitledCount++
           }
         }
       }
 
-      val now = System.currentTimeMillis()
-      val folders = bucketMap.values.map { acc ->
-        FolderBrowserItem(
-          uri = acc.uri,
-          name = acc.name,
-          isRootLink = false,
-          isMediaStoreBucket = true,
-          displayPath = acc.displayPath,
-          videoCount = acc.videoCount,
-          subfolderCount = 0,
-          totalSizeBytes = acc.totalSizeBytes,
-          subtitledCount = acc.subtitledCount,
-          lastScannedMs = now,
-          previewVideoUri = acc.previewVideoUri
-        )
-      }.sortedBy { it.name.lowercase() }
+      val staleUris = if (querySucceeded) {
+        existingList.asSequence()
+          .map { it.uri }
+          .filterNot { it in seenUris }
+          .toList()
+      } else {
+        emptyList()
+      }
 
-      DeviceScanResult(folders = folders, videos = videos)
+      if (toUpsert.isNotEmpty() || staleUris.isNotEmpty()) {
+        videoMetaDao.syncDeviceVideos(toUpsert, staleUris)
+      }
+
+      DeviceScanResult(
+        totalVideos = seenUris.size,
+        totalFolders = seenBuckets.size,
+        addedCount = addedCount,
+        updatedCount = updatedCount,
+        removedCount = staleUris.size
+      )
     }
 
   private data class BucketAccumulator(
     val uri: String,
     val name: String,
     val displayPath: String,
-    val previewVideoUri: String?,
+    var previewVideoUri: String?,
+    var latestModifiedMs: Long = 0L,
     var videoCount: Int = 0,
     var totalSizeBytes: Long = 0L,
     var subtitledCount: Int = 0
@@ -321,6 +428,8 @@ class MediaLibraryRepository(
 
     val subfolders = mutableListOf<FolderBrowserItem>()
     val videos = mutableListOf<VideoBrowserItem>()
+    val toUpsert = mutableListOf<VideoMetaEntity>()
+    val folderDisplayName = folderDisplayPath.substringAfterLast('/').ifBlank { "Folder" }
 
     val resolver = context.contentResolver
     runCatching {
@@ -365,6 +474,7 @@ class MediaLibraryRepository(
               title = name,
               extension = ext,
               displayPath = folderDisplayPath,
+              folderName = folderDisplayName,
               sizeBytes = if (size > 0L) size else existing.sizeBytes,
               lastModifiedMs = if (lastMod > 0L) lastMod else existing.lastModifiedMs,
               parentFolderUri = folderDocumentUriString,
@@ -376,14 +486,21 @@ class MediaLibraryRepository(
               title = name,
               extension = ext,
               displayPath = folderDisplayPath,
+              folderName = folderDisplayName,
               sizeBytes = size,
               lastModifiedMs = lastMod
             )
-            videoMetaDao.upsert(entity)
+            if (entity != existing) {
+              toUpsert.add(entity)
+            }
             videos.add(entity.toBrowserItem(subtitleCountMap[uriStr] ?: 0))
           }
         }
       }
+    }
+
+    if (toUpsert.isNotEmpty()) {
+      videoMetaDao.syncDeviceVideos(toUpsert, emptyList())
     }
 
     FolderContents(

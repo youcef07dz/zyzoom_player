@@ -215,6 +215,7 @@ private fun SubFrameRoot(
       uiState = libraryUiState,
       thumbnailLoader = app.thumbnailLoader,
       onSelectTab = libraryViewModel::selectTab,
+      onLibraryDisplayModeChange = libraryViewModel::setLibraryDisplayMode,
       onRequestVideoPermission = {
         videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
       },

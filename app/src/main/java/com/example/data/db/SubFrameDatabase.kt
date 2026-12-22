@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     SubtitleTrackEntity::class,
     SubtitleCueEntity::class
   ],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 abstract class SubFrameDatabase : RoomDatabase() {
@@ -32,13 +32,20 @@ abstract class SubFrameDatabase : RoomDatabase() {
       }
     }
 
+    private val MIGRATION_2_3 = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE video_meta ADD COLUMN folderName TEXT NOT NULL DEFAULT ''")
+      }
+    }
+
     fun getInstance(context: Context): SubFrameDatabase {
       return INSTANCE ?: synchronized(this) {
         INSTANCE ?: Room.databaseBuilder(
           context.applicationContext,
           SubFrameDatabase::class.java,
           "subframe.db"
-        ).addMigrations(MIGRATION_1_2)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+          .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
           .fallbackToDestructiveMigration(dropAllTables = true)
           .build()
           .also { INSTANCE = it }

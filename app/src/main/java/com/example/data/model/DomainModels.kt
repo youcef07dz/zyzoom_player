@@ -36,6 +36,11 @@ enum class ViewMode {
   GRID
 }
 
+enum class LibraryDisplayMode(val label: String) {
+  FOLDERS("Folders"),
+  VIDEOS("Videos")
+}
+
 enum class SubtitleColorPreset(val label: String, val argb: Long) {
   WHITE("White", 0xFFFFFFFF),
   CINEMA_YELLOW("Yellow", 0xFFFFE066),
@@ -59,7 +64,8 @@ data class SubtitleStylePrefs(
   val defaultPlaybackSpeed: Float = 1.0f,
   val sortOrder: SortOrder = SortOrder.DATE,
   val sortDirection: SortDirection = SortDirection.DESC,
-  val viewMode: ViewMode = ViewMode.LIST
+  val viewMode: ViewMode = ViewMode.LIST,
+  val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.FOLDERS
 )
 
 sealed interface TranscriptionState {
@@ -164,9 +170,14 @@ data class FolderContents(
 )
 
 data class DeviceScanResult(
-  val folders: List<FolderBrowserItem>,
-  val videos: List<VideoBrowserItem>
-)
+  val totalVideos: Int,
+  val totalFolders: Int,
+  val addedCount: Int,
+  val updatedCount: Int,
+  val removedCount: Int
+) {
+  val hasChanges: Boolean get() = addedCount > 0 || updatedCount > 0 || removedCount > 0
+}
 
 data class WordToken(
   val word: String,

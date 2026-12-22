@@ -73,9 +73,11 @@ fun VideoThumbnail(
   thumbnailLoader: ThumbnailLoader,
   modifier: Modifier = Modifier
 ) {
-  var bitmap by remember(videoUri) { mutableStateOf<Bitmap?>(null) }
+  var bitmap by remember(videoUri) {
+    mutableStateOf(thumbnailLoader.getCachedThumbnail(videoUri))
+  }
   LaunchedEffect(videoUri) {
-    if (!videoUri.isNullOrBlank()) {
+    if (bitmap == null && !videoUri.isNullOrBlank()) {
       bitmap = thumbnailLoader.loadThumbnail(videoUri)
     }
   }

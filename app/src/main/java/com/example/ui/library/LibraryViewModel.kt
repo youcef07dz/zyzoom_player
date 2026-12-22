@@ -2,10 +2,12 @@ package com.example.ui.library
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.FolderBrowserItem
+import com.example.data.model.LibraryDisplayMode
 import com.example.data.model.SortDirection
 import com.example.data.model.SortOrder
 import com.example.data.model.SubtitleStylePrefs
@@ -17,6 +19,10 @@ import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
 import com.example.data.subtitle.OfflineSttEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,16 +30,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class LibraryTab(val label: String) {
-  FOLDERS("Folders"),
-  VIDEOS("Videos"),
+  LIBRARY("Library"),
   RECENT("Recent"),
   SUBTITLES("Subtitles")
 }
 
+@Immutable
 data class FolderNavNode(
   val rootTreeUri: String,
   val folderUri: String,
@@ -48,10 +58,12 @@ data class PendingSrtExport(
   val offsetMs: Long
 )
 
+@Immutable
 data class LibraryUiState(
-  val activeTab: LibraryTab = LibraryTab.FOLDERS,
+  val activeTab: LibraryTab = LibraryTab.LIBRARY,
   val breadcrumb: List<FolderNavNode> = emptyList(),
   val hasVideoPermission: Boolean = false,
+  val hasLoadedCache: Boolean = false,
   val isScanningDevice: Boolean = false,
   val rootFolders: List<FolderBrowserItem> = emptyList(),
   val allVideos: List<VideoBrowserItem> = emptyList(),
@@ -67,6 +79,7 @@ data class LibraryUiState(
 ) {
   val isInsideFolder: Boolean get() = breadcrumb.isNotEmpty()
   val currentFolderNode: FolderNavNode? get() = breadcrumb.lastOrNull()
+  val isVideosOnlyMode: Boolean get() = prefs.libraryDisplayMode == LibraryDisplayMode.VIDEOS
 }
 
 sealed interface LibraryEvent {
@@ -76,6 +89,7 @@ sealed interface LibraryEvent {
   data class LaunchCreateSrt(val export: PendingSrtExport) : LibraryEvent
 }
 
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class LibraryViewModel(
   private val mediaRepo: MediaLibraryRepository,
   private val subtitleRepo: SubtitleRepository,
@@ -83,14 +97,13 @@ class LibraryViewModel(
   private val sttEngine: OfflineSttEngine
 ) : ViewModel() {
 
-  private val _activeTab = MutableStateFlow(LibraryTab.FOLDERS)
+  private val _activeTab = MutableStateFlow(LibraryTab.LIBRARY)
   private val _breadcrumb = MutableStateFlow<List<FolderNavNode>>(emptyList())
   private val _hasVideoPermission = MutableStateFlow(false)
+  private val _hasLoadedCache = MutableStateFlow(false)
   private val _isScanningDevice = MutableStateFlow(false)
-  private val _autoFolders = MutableStateFlow<List<FolderBrowserItem>>(emptyList())
-  private val _allDeviceVideos = MutableStateFlow<List<VideoBrowserItem>>(emptyList())
-  private val _rawSubfolders = MutableStateFlow<List<FolderBrowserItem>>(emptyList())
-  private val _rawVideos = MutableStateFlow<List<VideoBrowserItem>>(emptyList())
+  private val _safSubfolders = MutableStateFlow<List<FolderBrowserItem>>(emptyList())
+  private val _safVideos = MutableStateFlow<List<VideoBrowserItem>>(emptyList())
   private val _isLoadingFolder = MutableStateFlow(false)
   private val _isSearchOpen = MutableStateFlow(false)
   private val _searchQuery = MutableStateFlow("")
@@ -99,6 +112,8 @@ class LibraryViewModel(
   val events = _events.asSharedFlow()
 
   private var latestTrackCounts: Map<String, Int> = emptyMap()
+  private var mediaObserverJob: Job? = null
+  private var activeScanJob: Job? = null
   private val _pendingExport = MutableStateFlow<PendingSrtExport?>(null)
   val pendingExport: StateFlow<PendingSrtExport?> = _pendingExport.asStateFlow()
 
@@ -106,14 +121,6 @@ class LibraryViewModel(
     viewModelScope.launch {
       subtitleRepo.trackCountsByVideo.collect { counts ->
         latestTrackCounts = counts
-        _rawVideos.value = _rawVideos.value.map { it.copy(subtitleTrackCount = counts[it.uri] ?: 0) }
-        _allDeviceVideos.value = _allDeviceVideos.value.map { it.copy(subtitleTrackCount = counts[it.uri] ?: 0) }
-        _autoFolders.value = _autoFolders.value.map { folder ->
-          val subCount = _allDeviceVideos.value.count {
-            it.parentFolderUri == folder.uri && (counts[it.uri] ?: 0) > 0
-          }
-          folder.copy(subtitledCount = subCount)
-        }
       }
     }
   }
@@ -121,60 +128,80 @@ class LibraryViewModel(
   private val navFlow = combine(
     _activeTab,
     _breadcrumb,
-    _rawSubfolders,
-    _rawVideos,
+    _safSubfolders,
+    _safVideos,
     _isLoadingFolder
   ) { tab, crumb, subfolders, videos, loading ->
     NavSlice(tab, crumb, subfolders, videos, loading)
   }
 
-  private val scanFlow = combine(
-    _hasVideoPermission,
-    _isScanningDevice,
-    _autoFolders,
-    _allDeviceVideos
-  ) { hasPerm, scanning, autoFolders, deviceVideos ->
-    ScanSlice(hasPerm, scanning, autoFolders, deviceVideos)
+  private val cachedLibraryFlow = combine(
+    mediaRepo.cachedAutoFoldersFlow,
+    mediaRepo.cachedDeviceVideosFlow.onEach { _hasLoadedCache.value = true },
+    mediaRepo.rootFoldersFlow,
+    mediaRepo.recentVideosFlow
+  ) { autoFolders, deviceVideos, safFolders, recentVideos ->
+    CachedLibrarySlice(autoFolders, deviceVideos, safFolders, recentVideos)
   }
 
-  private val queryFlow = combine(_isSearchOpen, _searchQuery, prefsRepo.prefsFlow) { open, q, prefs ->
+  private val statusFlow = combine(
+    _hasVideoPermission,
+    _hasLoadedCache,
+    _isScanningDevice
+  ) { hasPerm, loadedCache, scanning ->
+    Triple(hasPerm, loadedCache, scanning)
+  }
+
+  private val queryFlow = combine(
+    _isSearchOpen,
+    _searchQuery,
+    prefsRepo.prefsFlow
+  ) { open, q, prefs ->
     Triple(open, q, prefs)
   }
 
   val uiState: StateFlow<LibraryUiState> = combine(
     navFlow,
-    scanFlow,
+    cachedLibraryFlow,
+    statusFlow,
     queryFlow,
-    combine(mediaRepo.rootFoldersFlow, mediaRepo.recentVideosFlow) { r, rec -> r to rec },
     combine(subtitleRepo.allTrackOverviews, sttEngine.state) { t, s -> t to s }
-  ) { nav, scan, qState, rootAndRecent, subAndStt ->
+  ) { nav, cache, status, qState, subAndStt ->
+    val (hasPerm, loadedCache, scanning) = status
     val (searchOpen, rawQuery, prefs) = qState
-    val (safFolders, recentVideos) = rootAndRecent
     val (tracks, sttState) = subAndStt
     val query = rawQuery.trim().lowercase()
 
-    val mergedFolders = (scan.autoFolders + safFolders)
+    val mergedFolders = cache.autoFolders + cache.safFolders
     val filteredFolders = if (query.isEmpty()) mergedFolders else mergedFolders.filter {
       it.name.lowercase().contains(query) || it.displayPath.lowercase().contains(query)
     }
 
     val filteredAllVideos = sortVideos(
-      if (query.isEmpty()) scan.deviceVideos else scan.deviceVideos.filter { matchesQuery(it, query) },
+      if (query.isEmpty()) cache.deviceVideos else cache.deviceVideos.filter { matchesQuery(it, query) },
       prefs.sortOrder,
       prefs.sortDirection
     )
 
-    val filteredSubfolders = if (query.isEmpty()) nav.subfolders else nav.subfolders.filter {
+    val currentCrumb = nav.crumb.lastOrNull()
+    val rawSubfolders = if (currentCrumb?.isMediaStoreBucket == true) emptyList() else nav.subfolders
+    val rawVideos = if (currentCrumb?.isMediaStoreBucket == true) {
+      cache.deviceVideos.filter { it.parentFolderUri == currentCrumb.folderUri }
+    } else {
+      nav.videos
+    }
+
+    val filteredSubfolders = if (query.isEmpty()) rawSubfolders else rawSubfolders.filter {
       it.name.lowercase().contains(query)
     }
 
     val filteredCurrentVideos = sortVideos(
-      if (query.isEmpty()) nav.videos else nav.videos.filter { matchesQuery(it, query) },
+      if (query.isEmpty()) rawVideos else rawVideos.filter { matchesQuery(it, query) },
       prefs.sortOrder,
       prefs.sortDirection
     )
 
-    val filteredRecent = if (query.isEmpty()) recentVideos else recentVideos.filter {
+    val filteredRecent = if (query.isEmpty()) cache.recentVideos else cache.recentVideos.filter {
       matchesQuery(it, query)
     }
 
@@ -187,8 +214,9 @@ class LibraryViewModel(
     LibraryUiState(
       activeTab = nav.tab,
       breadcrumb = nav.crumb,
-      hasVideoPermission = scan.hasPerm,
-      isScanningDevice = scan.scanning,
+      hasVideoPermission = hasPerm,
+      hasLoadedCache = loadedCache,
+      isScanningDevice = scanning,
       rootFolders = filteredFolders,
       allVideos = filteredAllVideos,
       currentSubfolders = filteredSubfolders,
@@ -201,45 +229,71 @@ class LibraryViewModel(
       prefs = prefs,
       transcriptionState = sttState
     )
-  }.stateIn(
-    scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(5_000),
-    initialValue = LibraryUiState()
-  )
+  }
+    .flowOn(Dispatchers.Default)
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue = LibraryUiState()
+    )
 
   fun onVideoPermissionUpdated(granted: Boolean) {
-    val changed = _hasVideoPermission.value != granted
     _hasVideoPermission.value = granted
-    if (granted && (changed || _allDeviceVideos.value.isEmpty())) {
-      scanDeviceVideos()
+    if (granted) {
+      startMediaStoreObserverIfNeeded()
+      // Silent background sync — cached list renders immediately while diff updates in real time
+      scanDeviceVideos(showToastOnComplete = false, silentDiffToast = true)
+    } else {
+      mediaObserverJob?.cancel()
+      mediaObserverJob = null
     }
   }
 
-  fun scanDeviceVideos(showToastOnComplete: Boolean = false) {
-    if (_isScanningDevice.value) return
-    viewModelScope.launch {
+  private fun startMediaStoreObserverIfNeeded() {
+    if (mediaObserverJob?.isActive == true) return
+    mediaObserverJob = viewModelScope.launch {
+      mediaRepo.observeMediaStoreVideoChanges()
+        .debounce(900L)
+        .collect {
+          if (_hasVideoPermission.value) {
+            scanDeviceVideos(showToastOnComplete = false, silentDiffToast = true)
+          }
+        }
+    }
+  }
+
+  fun scanDeviceVideos(showToastOnComplete: Boolean = false, silentDiffToast: Boolean = false) {
+    if (activeScanJob?.isActive == true) return
+    activeScanJob = viewModelScope.launch {
       _isScanningDevice.value = true
-      val result = mediaRepo.scanDeviceVideos(latestTrackCounts)
-      _autoFolders.value = result.folders
-      _allDeviceVideos.value = result.videos
-      _isScanningDevice.value = false
-
-      // Keep currently opened MediaStore bucket in sync
-      val currentCrumb = _breadcrumb.value.lastOrNull()
-      if (currentCrumb?.isMediaStoreBucket == true) {
-        _rawVideos.value = result.videos.filter { it.parentFolderUri == currentCrumb.folderUri }
-      }
-
-      if (showToastOnComplete) {
-        _events.emit(
-          LibraryEvent.ShowToast("Scanned ${result.videos.size} videos in ${result.folders.size} folders")
-        )
+      try {
+        val result = mediaRepo.scanDeviceVideos()
+        if (showToastOnComplete) {
+          _events.emit(
+            LibraryEvent.ShowToast("Scanned ${result.totalVideos} videos in ${result.totalFolders} folders")
+          )
+        } else if (silentDiffToast && _hasLoadedCache.value && result.addedCount > 0) {
+          val label = if (result.addedCount == 1) "video" else "videos"
+          _events.emit(LibraryEvent.ShowToast("Found ${result.addedCount} new $label"))
+        }
+      } finally {
+        _isScanningDevice.value = false
       }
     }
   }
 
   fun selectTab(tab: LibraryTab) {
     _activeTab.value = tab
+  }
+
+  fun setLibraryDisplayMode(mode: LibraryDisplayMode) {
+    viewModelScope.launch {
+      if (mode == LibraryDisplayMode.VIDEOS) {
+        _breadcrumb.value = emptyList()
+      }
+      prefsRepo.updateLibraryDisplayMode(mode)
+    }
   }
 
   fun toggleSearch() {
@@ -263,7 +317,6 @@ class LibraryViewModel(
     viewModelScope.launch {
       val currentPrefs = uiState.value.prefs
       if (currentPrefs.sortOrder == order) {
-        // Re-tapping active sort option toggles Ascending / Descending!
         prefsRepo.updateSortDirection(currentPrefs.sortDirection.toggle())
       } else {
         prefsRepo.updateSortOrder(order)
@@ -310,7 +363,7 @@ class LibraryViewModel(
         loadSafNode(crumb)
       } else {
         if (_hasVideoPermission.value) {
-          scanDeviceVideos(showToastOnComplete = true)
+          scanDeviceVideos(showToastOnComplete = true, silentDiffToast = false)
         }
         uiState.value.rootFolders
           .filter { it.isRootLink }
@@ -328,9 +381,9 @@ class LibraryViewModel(
         isMediaStoreBucket = true,
         displayPath = folder.displayPath
       )
+      _safSubfolders.value = emptyList()
+      _safVideos.value = emptyList()
       _breadcrumb.value = listOf(node)
-      _rawSubfolders.value = emptyList()
-      _rawVideos.value = _allDeviceVideos.value.filter { it.parentFolderUri == folder.uri }
     } else {
       val node = FolderNavNode(
         rootTreeUri = folder.uri,
@@ -360,17 +413,14 @@ class LibraryViewModel(
   fun navigateBreadcrumbTo(index: Int) {
     if (index < 0) {
       _breadcrumb.value = emptyList()
-      _rawSubfolders.value = emptyList()
-      _rawVideos.value = emptyList()
+      _safSubfolders.value = emptyList()
+      _safVideos.value = emptyList()
       return
     }
     val next = _breadcrumb.value.take(index + 1)
     _breadcrumb.value = next
     val target = next.lastOrNull() ?: return
-    if (target.isMediaStoreBucket) {
-      _rawSubfolders.value = emptyList()
-      _rawVideos.value = _allDeviceVideos.value.filter { it.parentFolderUri == target.folderUri }
-    } else {
+    if (!target.isMediaStoreBucket) {
       loadSafNode(target)
     }
   }
@@ -380,16 +430,13 @@ class LibraryViewModel(
     if (current.isEmpty()) return false
     if (current.size == 1) {
       _breadcrumb.value = emptyList()
-      _rawSubfolders.value = emptyList()
-      _rawVideos.value = emptyList()
+      _safSubfolders.value = emptyList()
+      _safVideos.value = emptyList()
     } else {
       val parent = current.dropLast(1)
       _breadcrumb.value = parent
       val target = parent.last()
-      if (target.isMediaStoreBucket) {
-        _rawSubfolders.value = emptyList()
-        _rawVideos.value = _allDeviceVideos.value.filter { it.parentFolderUri == target.folderUri }
-      } else {
+      if (!target.isMediaStoreBucket) {
         loadSafNode(target)
       }
     }
@@ -405,15 +452,15 @@ class LibraryViewModel(
         folderDisplayPath = node.displayPath,
         subtitleCountMap = latestTrackCounts
       )
-      _rawSubfolders.value = contents.subfolders
-      _rawVideos.value = contents.videos
+      _safSubfolders.value = contents.subfolders
+      _safVideos.value = contents.videos
       _isLoadingFolder.value = false
 
       contents.videos.forEach { video ->
         if (video.durationMs == 0L || video.width == 0) {
           val enriched = mediaRepo.enrichVideoMetadataIfNeeded(video.uri)
           if (enriched != null) {
-            _rawVideos.value = _rawVideos.value.map { item ->
+            _safVideos.value = _safVideos.value.map { item ->
               if (item.uri == enriched.uri) {
                 item.copy(
                   durationMs = enriched.durationMs,
@@ -438,10 +485,7 @@ class LibraryViewModel(
   fun resetVideoProgress(videoUri: String) {
     viewModelScope.launch {
       mediaRepo.resetProgress(videoUri)
-      _rawVideos.value = _rawVideos.value.map {
-        if (it.uri == videoUri) it.copy(lastPositionMs = 0L) else it
-      }
-      _allDeviceVideos.value = _allDeviceVideos.value.map {
+      _safVideos.value = _safVideos.value.map {
         if (it.uri == videoUri) it.copy(lastPositionMs = 0L) else it
       }
       _events.emit(LibraryEvent.ShowToast("Playback progress reset"))
@@ -511,6 +555,7 @@ class LibraryViewModel(
     order: SortOrder,
     direction: SortDirection
   ): List<VideoBrowserItem> {
+    if (videos.size <= 1) return videos
     val sorted = when (order) {
       SortOrder.TITLE -> videos.sortedBy { it.title.lowercase() }
       SortOrder.DATE -> videos.sortedBy { it.lastModifiedMs }
@@ -530,11 +575,11 @@ class LibraryViewModel(
     val loading: Boolean
   )
 
-  private data class ScanSlice(
-    val hasPerm: Boolean,
-    val scanning: Boolean,
+  private data class CachedLibrarySlice(
     val autoFolders: List<FolderBrowserItem>,
-    val deviceVideos: List<VideoBrowserItem>
+    val deviceVideos: List<VideoBrowserItem>,
+    val safFolders: List<FolderBrowserItem>,
+    val recentVideos: List<VideoBrowserItem>
   )
 
   class Factory(

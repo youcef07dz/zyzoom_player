@@ -27,6 +27,12 @@ interface VideoMetaDao {
   @Query("SELECT * FROM video_meta")
   fun observeAll(): Flow<List<VideoMetaEntity>>
 
+  @Query("SELECT * FROM video_meta WHERE parentFolderUri LIKE :prefix")
+  fun observeByParentPrefix(prefix: String): Flow<List<VideoMetaEntity>>
+
+  @Query("SELECT * FROM video_meta WHERE parentFolderUri LIKE :prefix")
+  suspend fun getByParentPrefix(prefix: String): List<VideoMetaEntity>
+
   @Query("SELECT * FROM video_meta WHERE uri = :uri LIMIT 1")
   suspend fun getByUri(uri: String): VideoMetaEntity?
 
@@ -35,6 +41,26 @@ interface VideoMetaDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(video: VideoMetaEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertAll(videos: List<VideoMetaEntity>)
+
+  @Query("DELETE FROM video_meta WHERE uri IN (:uris)")
+  suspend fun deleteByUris(uris: List<String>)
+
+  @Transaction
+  suspend fun syncDeviceVideos(toUpsert: List<VideoMetaEntity>, staleUris: List<String>) {
+    if (toUpsert.isNotEmpty()) {
+      toUpsert.chunked(250).forEach { chunk ->
+        upsertAll(chunk)
+      }
+    }
+    if (staleUris.isNotEmpty()) {
+      staleUris.chunked(500).forEach { chunk ->
+        deleteByUris(chunk)
+      }
+    }
+  }
 
   @Query(
     """

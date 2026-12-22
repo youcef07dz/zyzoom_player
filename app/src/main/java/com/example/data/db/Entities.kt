@@ -27,6 +27,7 @@ data class VideoMetaEntity(
   val title: String,
   val extension: String,
   val displayPath: String = "",
+  val folderName: String = "",
   val durationMs: Long = 0L,
   val sizeBytes: Long = 0L,
   val width: Int = 0,

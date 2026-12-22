@@ -103,8 +103,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.R
 import com.example.data.media.ThumbnailLoader
+import com.example.data.model.LibraryDisplayMode
 import com.example.data.model.SortDirection
 import com.example.data.model.SortOrder
 import com.example.data.model.ViewMode
@@ -126,6 +128,7 @@ fun LibraryScreen(
   uiState: LibraryUiState,
   thumbnailLoader: ThumbnailLoader,
   onSelectTab: (LibraryTab) -> Unit,
+  onLibraryDisplayModeChange: (LibraryDisplayMode) -> Unit,
   onRequestVideoPermission: () -> Unit,
   onAddFolderClick: () -> Unit,
   onOpenVideoClick: () -> Unit,
@@ -149,13 +152,19 @@ fun LibraryScreen(
   onShareSrt: (Long) -> Unit,
   onDeleteTrack: (Long, String) -> Unit
 ) {
-  BackHandler(enabled = uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder) {
+  BackHandler(
+    enabled = uiState.activeTab == LibraryTab.LIBRARY &&
+      !uiState.isVideosOnlyMode &&
+      uiState.isInsideFolder
+  ) {
     onNavigateUpFolder()
   }
 
   var sortMenuOpen by remember { mutableStateOf(false) }
-  val showSortAndViewControls = uiState.activeTab == LibraryTab.VIDEOS ||
-    (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder)
+  val isLibraryRoot = uiState.activeTab == LibraryTab.LIBRARY &&
+    (uiState.isVideosOnlyMode || !uiState.isInsideFolder)
+  val showSortAndViewControls = uiState.activeTab == LibraryTab.LIBRARY &&
+    (uiState.isVideosOnlyMode || uiState.isInsideFolder)
 
   BoxWithConstraints(
     modifier = Modifier
@@ -218,7 +227,7 @@ fun LibraryScreen(
                 titleContentColor = MaterialTheme.colorScheme.onBackground
               ),
               navigationIcon = {
-                if (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder) {
+                if (uiState.activeTab == LibraryTab.LIBRARY && !uiState.isVideosOnlyMode && uiState.isInsideFolder) {
                   IconButton(
                     onClick = { onNavigateUpFolder() },
                     modifier = Modifier.testTag("folder_back_button")
@@ -233,7 +242,7 @@ fun LibraryScreen(
                 }
               },
               title = {
-                if (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder) {
+                if (uiState.activeTab == LibraryTab.LIBRARY && !uiState.isVideosOnlyMode && uiState.isInsideFolder) {
                   Text(
                     text = uiState.currentFolderNode?.title ?: stringResource(R.string.nav_folders),
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
@@ -259,7 +268,7 @@ fun LibraryScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                      text = if (uiState.activeTab == LibraryTab.FOLDERS) {
+                      text = if (uiState.activeTab == LibraryTab.LIBRARY) {
                         stringResource(R.string.app_name)
                       } else {
                         uiState.activeTab.label
@@ -326,7 +335,7 @@ fun LibraryScreen(
                     )
                   }
                 }
-                if (!showSortAndViewControls && uiState.activeTab == LibraryTab.FOLDERS) {
+                if (!showSortAndViewControls && uiState.activeTab == LibraryTab.LIBRARY) {
                   IconButton(
                     onClick = onOpenVideoClick,
                     modifier = Modifier.testTag("open_single_video_icon")
@@ -339,7 +348,7 @@ fun LibraryScreen(
                     )
                   }
                 }
-                if (uiState.activeTab == LibraryTab.FOLDERS || uiState.activeTab == LibraryTab.VIDEOS) {
+                if (uiState.activeTab == LibraryTab.LIBRARY) {
                   IconButton(
                     onClick = onRefresh,
                     modifier = Modifier.testTag("refresh_folders_button")
@@ -355,14 +364,19 @@ fun LibraryScreen(
               }
             )
 
-            if (uiState.isScanningDevice) {
-              LinearProgressIndicator(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(2.dp),
-                color = ElectricCyan,
-                trackColor = Color.Transparent
-              )
+            // Ultra-thin non-blocking background sync indicator
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(1.5.dp)
+            ) {
+              if (uiState.isScanningDevice) {
+                LinearProgressIndicator(
+                  modifier = Modifier.fillMaxSize(),
+                  color = ElectricCyan.copy(alpha = 0.85f),
+                  trackColor = Color.Transparent
+                )
+              }
             }
 
             AnimatedVisibility(
@@ -404,9 +418,18 @@ fun LibraryScreen(
               )
             }
 
+            if (isLibraryRoot) {
+              LibraryModeToggleRow(
+                activeMode = uiState.prefs.libraryDisplayMode,
+                folderCount = uiState.rootFolders.size,
+                videoCount = uiState.allVideos.size,
+                onSelectMode = onLibraryDisplayModeChange
+              )
+            }
+
             if (showSortAndViewControls) {
               SortStatusStrip(
-                count = if (uiState.activeTab == LibraryTab.VIDEOS) uiState.allVideos.size else uiState.currentVideos.size,
+                count = if (uiState.isVideosOnlyMode) uiState.allVideos.size else uiState.currentVideos.size,
                 sortOrder = uiState.prefs.sortOrder,
                 sortDirection = uiState.prefs.sortDirection,
                 onOpenSortMenu = { sortMenuOpen = true },
@@ -414,7 +437,7 @@ fun LibraryScreen(
               )
             }
 
-            if (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder) {
+            if (uiState.activeTab == LibraryTab.LIBRARY && !uiState.isVideosOnlyMode && uiState.isInsideFolder) {
               BreadcrumbBar(
                 nodes = uiState.breadcrumb,
                 onNavigate = onNavigateBreadcrumb
@@ -423,7 +446,11 @@ fun LibraryScreen(
           }
         },
         floatingActionButton = {
-          if (uiState.activeTab == LibraryTab.FOLDERS && !uiState.isInsideFolder && uiState.rootFolders.isNotEmpty()) {
+          if (uiState.activeTab == LibraryTab.LIBRARY &&
+            !uiState.isVideosOnlyMode &&
+            !uiState.isInsideFolder &&
+            uiState.rootFolders.isNotEmpty()
+          ) {
             FloatingActionButton(
               onClick = onAddFolderClick,
               containerColor = ElectricCyan,
@@ -477,8 +504,18 @@ fun LibraryScreen(
             .padding(innerPadding)
         ) {
           when (uiState.activeTab) {
-            LibraryTab.FOLDERS -> {
-              if (!uiState.isInsideFolder) {
+            LibraryTab.LIBRARY -> {
+              if (uiState.isVideosOnlyMode) {
+                AllVideosTabContent(
+                  uiState = uiState,
+                  thumbnailLoader = thumbnailLoader,
+                  onRequestVideoPermission = onRequestVideoPermission,
+                  onOpenVideoClick = onOpenVideoClick,
+                  onPlayVideo = onPlayVideo,
+                  onGenerateSubtitles = onGenerateSubtitles,
+                  onResetProgress = onResetProgress
+                )
+              } else if (!uiState.isInsideFolder) {
                 FoldersRootContent(
                   uiState = uiState,
                   thumbnailLoader = thumbnailLoader,
@@ -500,16 +537,6 @@ fun LibraryScreen(
                 )
               }
             }
-
-            LibraryTab.VIDEOS -> AllVideosTabContent(
-              uiState = uiState,
-              thumbnailLoader = thumbnailLoader,
-              onRequestVideoPermission = onRequestVideoPermission,
-              onOpenVideoClick = onOpenVideoClick,
-              onPlayVideo = onPlayVideo,
-              onGenerateSubtitles = onGenerateSubtitles,
-              onResetProgress = onResetProgress
-            )
 
             LibraryTab.RECENT -> RecentTabContent(
               uiState = uiState,
@@ -545,10 +572,82 @@ fun LibraryScreen(
 }
 
 private fun tabIcon(tab: LibraryTab, selected: Boolean) = when (tab) {
-  LibraryTab.FOLDERS -> if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder
-  LibraryTab.VIDEOS -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
+  LibraryTab.LIBRARY -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
   LibraryTab.RECENT -> if (selected) Icons.Rounded.History else Icons.Outlined.History
   LibraryTab.SUBTITLES -> if (selected) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles
+}
+
+@Composable
+private fun LibraryModeToggleRow(
+  activeMode: LibraryDisplayMode,
+  folderCount: Int,
+  videoCount: Int,
+  onSelectMode: (LibraryDisplayMode) -> Unit
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 12.dp, vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
+    Surface(
+      shape = RoundedCornerShape(10.dp),
+      color = ObsidianSurface,
+      border = BorderStroke(0.5.dp, HairlineBorder),
+      modifier = Modifier.weight(1f)
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+      ) {
+        LibraryDisplayMode.entries.forEach { mode ->
+          val selected = mode == activeMode
+          val icon = if (mode == LibraryDisplayMode.FOLDERS) {
+            if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder
+          } else {
+            if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
+          }
+          val count = if (mode == LibraryDisplayMode.FOLDERS) folderCount else videoCount
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(8.dp))
+              .background(if (selected) CyanMuted else Color.Transparent)
+              .clickable { onSelectMode(mode) }
+              .padding(vertical = 6.dp, horizontal = 8.dp)
+              .testTag("mode_toggle_${mode.name.lowercase()}"),
+            contentAlignment = Alignment.Center
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+              Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) ElectricCyan else TextSecondary,
+                modifier = Modifier.size(15.dp)
+              )
+              Text(
+                text = if (count > 0) "${mode.label} ($count)" else mode.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                  fontSize = 12.sp,
+                  fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) ElectricCyan else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -741,6 +840,11 @@ private fun FoldersRootContent(
   onRemoveRootFolder: (String) -> Unit,
   onPlayVideo: (String, String) -> Unit
 ) {
+  if (!uiState.hasLoadedCache) {
+    Box(modifier = Modifier.fillMaxSize())
+    return
+  }
+
   if (uiState.rootFolders.isEmpty() && uiState.recentVideos.isEmpty() && !uiState.isScanningDevice) {
     EmptyLibraryHero(
       hasVideoPermission = uiState.hasVideoPermission,
@@ -757,16 +861,20 @@ private fun FoldersRootContent(
     modifier = Modifier.fillMaxSize()
   ) {
     if (!uiState.hasVideoPermission) {
-      item {
+      item(key = "perm_banner", contentType = "banner") {
         PermissionScanBanner(onGrantClick = onRequestVideoPermission)
       }
     }
 
     if (uiState.recentVideos.isNotEmpty() && uiState.searchQuery.isBlank()) {
-      item { SectionHeader(title = "Continue Watching") }
-      item {
+      item(key = "continue_header", contentType = "header") { SectionHeader(title = "Continue Watching") }
+      item(key = "continue_row", contentType = "carousel") {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(uiState.recentVideos.take(10), key = { it.uri }) { video ->
+          items(
+            items = uiState.recentVideos.take(10),
+            key = { it.uri },
+            contentType = { "continue_card" }
+          ) { video ->
             ContinueWatchingCard(
               video = video,
               thumbnailLoader = thumbnailLoader,
@@ -775,10 +883,10 @@ private fun FoldersRootContent(
           }
         }
       }
-      item { Spacer(Modifier.height(2.dp)) }
+      item(key = "continue_spacer", contentType = "spacer") { Spacer(Modifier.height(2.dp)) }
     }
 
-    item {
+    item(key = "folders_header", contentType = "header") {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -800,7 +908,11 @@ private fun FoldersRootContent(
       }
     }
 
-    items(uiState.rootFolders, key = { it.uri }) { folder ->
+    items(
+      items = uiState.rootFolders,
+      key = { it.uri },
+      contentType = { "folder_row" }
+    ) { folder ->
       FolderRowCard(
         folder = folder,
         thumbnailLoader = thumbnailLoader,
@@ -821,6 +933,11 @@ private fun AllVideosTabContent(
   onGenerateSubtitles: (String, String) -> Unit,
   onResetProgress: (String) -> Unit
 ) {
+  if (!uiState.hasLoadedCache) {
+    Box(modifier = Modifier.fillMaxSize())
+    return
+  }
+
   if (!uiState.hasVideoPermission && uiState.allVideos.isEmpty()) {
     SimpleEmptyState(
       icon = Icons.Rounded.PermMedia,
@@ -851,7 +968,11 @@ private fun AllVideosTabContent(
       verticalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.fillMaxSize()
     ) {
-      items(uiState.allVideos, key = { it.uri }) { video ->
+      items(
+        items = uiState.allVideos,
+        key = { it.uri },
+        contentType = { "video_grid" }
+      ) { video ->
         VideoGridCard(
           video = video,
           thumbnailLoader = thumbnailLoader,
@@ -866,7 +987,11 @@ private fun AllVideosTabContent(
       verticalArrangement = Arrangement.spacedBy(6.dp),
       modifier = Modifier.fillMaxSize()
     ) {
-      items(uiState.allVideos, key = { it.uri }) { video ->
+      items(
+        items = uiState.allVideos,
+        key = { it.uri },
+        contentType = { "video_row" }
+      ) { video ->
         VideoListRowCard(
           video = video,
           thumbnailLoader = thumbnailLoader,
@@ -952,7 +1077,11 @@ private fun FolderDetailContent(
       verticalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.fillMaxSize()
     ) {
-      items(uiState.currentVideos, key = { it.uri }) { video ->
+      items(
+        items = uiState.currentVideos,
+        key = { it.uri },
+        contentType = { "video_grid" }
+      ) { video ->
         VideoGridCard(
           video = video,
           thumbnailLoader = thumbnailLoader,
@@ -970,8 +1099,12 @@ private fun FolderDetailContent(
     modifier = Modifier.fillMaxSize()
   ) {
     if (uiState.currentSubfolders.isNotEmpty()) {
-      item { SectionHeader(title = "Subfolders") }
-      items(uiState.currentSubfolders, key = { it.uri }) { sub ->
+      item(key = "subfolders_header", contentType = "header") { SectionHeader(title = "Subfolders") }
+      items(
+        items = uiState.currentSubfolders,
+        key = { it.uri },
+        contentType = { "folder_row" }
+      ) { sub ->
         FolderRowCard(
           folder = sub,
           thumbnailLoader = thumbnailLoader,
@@ -983,14 +1116,18 @@ private fun FolderDetailContent(
 
     if (uiState.currentVideos.isNotEmpty()) {
       if (uiState.currentSubfolders.isNotEmpty()) {
-        item {
+        item(key = "folder_videos_header", contentType = "header") {
           Spacer(Modifier.height(4.dp))
           SectionHeader(title = "Videos (${uiState.currentVideos.size})")
         }
       }
       if (uiState.prefs.viewMode == ViewMode.GRID) {
         val chunked = uiState.currentVideos.chunked(2)
-        items(chunked.size) { rowIdx ->
+        items(
+          count = chunked.size,
+          key = { idx -> chunked[idx].first().uri },
+          contentType = { "video_grid_row" }
+        ) { rowIdx ->
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1010,7 +1147,11 @@ private fun FolderDetailContent(
           }
         }
       } else {
-        items(uiState.currentVideos, key = { it.uri }) { video ->
+        items(
+          items = uiState.currentVideos,
+          key = { it.uri },
+          contentType = { "video_row" }
+        ) { video ->
           VideoListRowCard(
             video = video,
             thumbnailLoader = thumbnailLoader,
@@ -1050,7 +1191,11 @@ private fun RecentTabContent(
     verticalArrangement = Arrangement.spacedBy(6.dp),
     modifier = Modifier.fillMaxSize()
   ) {
-    items(uiState.recentVideos, key = { it.uri }) { video ->
+    items(
+      items = uiState.recentVideos,
+      key = { it.uri },
+      contentType = { "recent_row" }
+    ) { video ->
       VideoListRowCard(
         video = video,
         thumbnailLoader = thumbnailLoader,
@@ -1085,7 +1230,11 @@ private fun SubtitlesTabContent(
     verticalArrangement = Arrangement.spacedBy(7.dp),
     modifier = Modifier.fillMaxSize()
   ) {
-    items(uiState.subtitleTracks, key = { it.trackId }) { track ->
+    items(
+      items = uiState.subtitleTracks,
+      key = { it.trackId },
+      contentType = { "subtitle_track" }
+    ) { track ->
       SubtitleLibraryCard(
         track = track,
         onPlayVideo = { onPlayVideo(track.videoUri, track.videoTitle) },
