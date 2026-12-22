@@ -1,16 +1,23 @@
 package com.example.data.repository
 
+import android.Manifest
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import com.example.data.db.LinkedFolderDao
 import com.example.data.db.LinkedFolderEntity
 import com.example.data.db.SubtitleDao
 import com.example.data.db.VideoMetaDao
 import com.example.data.db.VideoMetaEntity
+import com.example.data.model.DeviceScanResult
 import com.example.data.model.FolderBrowserItem
 import com.example.data.model.FolderContents
 import com.example.data.model.VideoBrowserItem
@@ -26,9 +33,21 @@ class MediaLibraryRepository(
   private val subtitleDao: SubtitleDao
 ) {
   companion object {
+    const val MEDIASTORE_BUCKET_PREFIX = "mediastore_bucket://"
+
     private val VIDEO_EXTENSIONS = setOf(
       "mp4", "mkv", "webm", "mov", "m4v", "avi", "3gp", "ts", "flv", "wmv", "mpg", "mpeg", "ogv"
     )
+
+    fun requiredVideoPermission(): String =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_VIDEO
+      } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      }
+
+    fun hasVideoPermission(context: Context): Boolean =
+      ContextCompat.checkSelfPermission(context, requiredVideoPermission()) == PackageManager.PERMISSION_GRANTED
   }
 
   val rootFoldersFlow: Flow<List<FolderBrowserItem>> = combine(
@@ -44,6 +63,8 @@ class MediaLibraryRepository(
         uri = folder.treeUri,
         name = folder.displayName,
         isRootLink = true,
+        isMediaStoreBucket = false,
+        displayPath = folder.displayName,
         videoCount = folder.videoCount,
         subfolderCount = folder.subfolderCount,
         totalSizeBytes = folder.totalSizeBytes,
@@ -63,6 +84,160 @@ class MediaLibraryRepository(
   }
 
   fun observeVideoMeta(videoUri: String): Flow<VideoMetaEntity?> = videoMetaDao.observeByUri(videoUri)
+
+  suspend fun scanDeviceVideos(subtitleCountMap: Map<String, Int>): DeviceScanResult =
+    withContext(Dispatchers.IO) {
+      if (!hasVideoPermission(context)) {
+        return@withContext DeviceScanResult(emptyList(), emptyList())
+      }
+
+      val projection = buildList {
+        add(MediaStore.Video.Media._ID)
+        add(MediaStore.Video.Media.DISPLAY_NAME)
+        add(MediaStore.Video.Media.DURATION)
+        add(MediaStore.Video.Media.SIZE)
+        add(MediaStore.Video.Media.DATE_MODIFIED)
+        add(MediaStore.Video.Media.WIDTH)
+        add(MediaStore.Video.Media.HEIGHT)
+        add(MediaStore.Video.Media.BUCKET_ID)
+        add(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          add(MediaStore.Video.Media.RELATIVE_PATH)
+        } else {
+          @Suppress("DEPRECATION")
+          add(MediaStore.Video.Media.DATA)
+        }
+      }.toTypedArray()
+
+      val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+      } else {
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+      }
+
+      val videos = mutableListOf<VideoBrowserItem>()
+      val bucketMap = linkedMapOf<String, BucketAccumulator>()
+
+      runCatching {
+        context.contentResolver.query(
+          collection,
+          projection,
+          null,
+          null,
+          "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+        )?.use { cursor ->
+          val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+          val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+          val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+          val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+          val modCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+          val wCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+          val hCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+          val bucketIdCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_ID)
+          val bucketNameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+          val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+          } else {
+            @Suppress("DEPRECATION")
+            cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+          }
+
+          while (cursor.moveToNext()) {
+            val id = cursor.getLong(idCol)
+            val name = cursor.getString(nameCol) ?: continue
+            val durationMs = if (cursor.isNull(durCol)) 0L else cursor.getLong(durCol)
+            val sizeBytes = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
+            val dateModSec = if (cursor.isNull(modCol)) 0L else cursor.getLong(modCol)
+            val dateModMs = if (dateModSec > 1_000_000_000_000L) dateModSec else dateModSec * 1000L
+            val width = if (cursor.isNull(wCol)) 0 else cursor.getInt(wCol)
+            val height = if (cursor.isNull(hCol)) 0 else cursor.getInt(hCol)
+            val bucketId = cursor.getString(bucketIdCol) ?: "unknown"
+            val bucketName = cursor.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Videos"
+            val rawPath = if (pathCol >= 0 && !cursor.isNull(pathCol)) cursor.getString(pathCol) else ""
+            val cleanPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              rawPath.trimEnd('/')
+            } else {
+              rawPath.substringBeforeLast('/', "")
+            }.ifBlank { bucketName }
+
+            val contentUri = ContentUris.withAppendedId(collection, id)
+            val uriStr = contentUri.toString()
+            val bucketUri = "$MEDIASTORE_BUCKET_PREFIX$bucketId"
+            val ext = name.substringAfterLast('.', "mp4").lowercase()
+
+            val existing = videoMetaDao.getByUri(uriStr)
+            val entity = existing?.copy(
+              parentFolderUri = bucketUri,
+              title = name,
+              extension = ext,
+              displayPath = cleanPath,
+              durationMs = if (durationMs > 0L) durationMs else existing.durationMs,
+              sizeBytes = if (sizeBytes > 0L) sizeBytes else existing.sizeBytes,
+              width = if (width > 0) width else existing.width,
+              height = if (height > 0) height else existing.height,
+              lastModifiedMs = if (dateModMs > 0L) dateModMs else existing.lastModifiedMs
+            ) ?: VideoMetaEntity(
+              uri = uriStr,
+              parentFolderUri = bucketUri,
+              rootTreeUri = null,
+              title = name,
+              extension = ext,
+              displayPath = cleanPath,
+              durationMs = durationMs,
+              sizeBytes = sizeBytes,
+              width = width,
+              height = height,
+              lastModifiedMs = dateModMs
+            )
+            videoMetaDao.upsert(entity)
+
+            val subCount = subtitleCountMap[uriStr] ?: 0
+            videos.add(entity.toBrowserItem(subCount))
+
+            val acc = bucketMap.getOrPut(bucketUri) {
+              BucketAccumulator(
+                uri = bucketUri,
+                name = bucketName,
+                displayPath = cleanPath,
+                previewVideoUri = uriStr
+              )
+            }
+            acc.videoCount++
+            acc.totalSizeBytes += sizeBytes
+            if (subCount > 0) acc.subtitledCount++
+          }
+        }
+      }
+
+      val now = System.currentTimeMillis()
+      val folders = bucketMap.values.map { acc ->
+        FolderBrowserItem(
+          uri = acc.uri,
+          name = acc.name,
+          isRootLink = false,
+          isMediaStoreBucket = true,
+          displayPath = acc.displayPath,
+          videoCount = acc.videoCount,
+          subfolderCount = 0,
+          totalSizeBytes = acc.totalSizeBytes,
+          subtitledCount = acc.subtitledCount,
+          lastScannedMs = now,
+          previewVideoUri = acc.previewVideoUri
+        )
+      }.sortedBy { it.name.lowercase() }
+
+      DeviceScanResult(folders = folders, videos = videos)
+    }
+
+  private data class BucketAccumulator(
+    val uri: String,
+    val name: String,
+    val displayPath: String,
+    val previewVideoUri: String?,
+    var videoCount: Int = 0,
+    var totalSizeBytes: Long = 0L,
+    var subtitledCount: Int = 0
+  )
 
   suspend fun addLinkedFolder(treeUri: Uri): Result<FolderBrowserItem> = withContext(Dispatchers.IO) {
     runCatching {
@@ -88,6 +263,7 @@ class MediaLibraryRepository(
         uri = entity.treeUri,
         name = entity.displayName,
         isRootLink = true,
+        displayPath = entity.displayName,
         videoCount = entity.videoCount,
         subfolderCount = entity.subfolderCount,
         totalSizeBytes = entity.totalSizeBytes,
@@ -124,6 +300,7 @@ class MediaLibraryRepository(
   suspend fun loadFolderContents(
     rootTreeUriString: String,
     folderDocumentUriString: String,
+    folderDisplayPath: String,
     subtitleCountMap: Map<String, Int>
   ): FolderContents = withContext(Dispatchers.IO) {
     val rootTreeUri = Uri.parse(rootTreeUriString)
@@ -165,11 +342,13 @@ class MediaLibraryRepository(
 
           if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
             val childStats = scanFolderStatsDirect(rootTreeUri, childDocId, maxDepth = 1)
+            val subPath = if (folderDisplayPath.isBlank()) name else "$folderDisplayPath/$name"
             subfolders.add(
               FolderBrowserItem(
                 uri = childUri.toString(),
                 name = name,
                 isRootLink = false,
+                displayPath = subPath,
                 videoCount = childStats.videoCount,
                 subfolderCount = childStats.subfolderCount,
                 totalSizeBytes = childStats.totalSizeBytes,
@@ -185,6 +364,7 @@ class MediaLibraryRepository(
             val entity = existing?.copy(
               title = name,
               extension = ext,
+              displayPath = folderDisplayPath,
               sizeBytes = if (size > 0L) size else existing.sizeBytes,
               lastModifiedMs = if (lastMod > 0L) lastMod else existing.lastModifiedMs,
               parentFolderUri = folderDocumentUriString,
@@ -195,6 +375,7 @@ class MediaLibraryRepository(
               rootTreeUri = rootTreeUriString,
               title = name,
               extension = ext,
+              displayPath = folderDisplayPath,
               sizeBytes = size,
               lastModifiedMs = lastMod
             )
@@ -236,7 +417,8 @@ class MediaLibraryRepository(
       parentFolderUri = "",
       rootTreeUri = null,
       title = title,
-      extension = ext
+      extension = ext,
+      displayPath = "Opened File"
     )).copy(
       title = title,
       extension = ext,
@@ -424,6 +606,7 @@ class MediaLibraryRepository(
       rootTreeUri = rootTreeUri,
       title = title,
       extension = extension,
+      displayPath = displayPath,
       durationMs = durationMs,
       sizeBytes = sizeBytes,
       width = width,

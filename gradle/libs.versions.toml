@@ -43,6 +43,7 @@ googleid = "1.1.1"
 media3 = "1.11.1"
 voskAndroid = "0.3.75"
 jna = "5.18.1"
+mlkitTranslate = "17.0.3"
 
 
 [libraries]
@@ -102,6 +103,7 @@ androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.re
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref = "voskAndroid" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
 
 
 [plugins]

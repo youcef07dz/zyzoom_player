@@ -50,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.media.ThumbnailLoader
 import com.example.data.model.FolderBrowserItem
@@ -83,21 +84,21 @@ fun FolderRowCard(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(16.dp))
+      .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick)
       .testTag("folder_item_${folder.name}"),
-    shape = RoundedCornerShape(16.dp),
+    shape = RoundedCornerShape(12.dp),
     color = SlateSurface,
-    border = BorderStroke(1.dp, HairlineBorder)
+    border = BorderStroke(0.5.dp, HairlineBorder)
   ) {
     Row(
-      modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+      modifier = Modifier.padding(start = 8.dp, top = 7.dp, bottom = 7.dp, end = 2.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       Box(
         modifier = Modifier
-          .size(width = 76.dp, height = 56.dp)
-          .clip(RoundedCornerShape(12.dp))
+          .size(width = 58.dp, height = 44.dp)
+          .clip(RoundedCornerShape(8.dp))
           .background(SlateElevated),
         contentAlignment = Alignment.Center
       ) {
@@ -122,40 +123,40 @@ fun FolderRowCard(
             tint = ElectricCyan,
             modifier = Modifier
               .align(Alignment.BottomStart)
-              .padding(6.dp)
-              .size(16.dp)
+              .padding(4.dp)
+              .size(14.dp)
           )
         } else {
           Icon(
             imageVector = Icons.Rounded.Folder,
             contentDescription = null,
             tint = ElectricCyan,
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(24.dp)
           )
         }
       }
 
-      Spacer(Modifier.width(14.dp))
+      Spacer(Modifier.width(10.dp))
 
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = folder.name,
-          style = MaterialTheme.typography.titleMedium,
+          style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 18.sp),
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
           val countParts = buildList {
             if (folder.videoCount > 0 || folder.subfolderCount == 0) {
-              add("${folder.videoCount} ${if (folder.videoCount == 1) "video" else "videos"}")
+              add("${folder.videoCount} ${if (folder.videoCount == 1) "vid" else "vids"}")
             }
             if (folder.subfolderCount > 0) {
-              add("${folder.subfolderCount} ${if (folder.subfolderCount == 1) "folder" else "folders"}")
+              add("${folder.subfolderCount} ${if (folder.subfolderCount == 1) "dir" else "dirs"}")
             }
             if (folder.totalSizeBytes > 0) {
               add(Formatters.formatFileSize(folder.totalSizeBytes))
@@ -163,15 +164,14 @@ fun FolderRowCard(
           }
           Text(
             text = countParts.joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
-        }
-        if (folder.subtitledCount > 0) {
-          Spacer(Modifier.height(6.dp))
-          CcBadge(label = "${folder.subtitledCount} CC")
+          if (folder.subtitledCount > 0) {
+            CcBadge(label = "${folder.subtitledCount} CC")
+          }
         }
       }
 
@@ -181,7 +181,8 @@ fun FolderRowCard(
             Icon(
               imageVector = Icons.Rounded.MoreVert,
               contentDescription = stringResource(R.string.cd_more_options),
-              tint = TextSecondary
+              tint = TextSecondary,
+              modifier = Modifier.size(19.dp)
             )
           }
           DropdownMenu(
@@ -202,7 +203,7 @@ fun FolderRowCard(
           }
         }
       } else {
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
       }
     }
   }
@@ -215,6 +216,7 @@ fun VideoListRowCard(
   onPlay: () -> Unit,
   onGenerateSubtitles: () -> Unit,
   onResetProgress: () -> Unit,
+  showPath: Boolean = false,
   modifier: Modifier = Modifier
 ) {
   var menuOpen by remember { mutableStateOf(false) }
@@ -222,21 +224,21 @@ fun VideoListRowCard(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(16.dp))
+      .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onPlay)
       .testTag("video_item_${video.title}"),
-    shape = RoundedCornerShape(16.dp),
+    shape = RoundedCornerShape(12.dp),
     color = SlateSurface,
-    border = BorderStroke(1.dp, HairlineBorder)
+    border = BorderStroke(0.5.dp, HairlineBorder)
   ) {
     Row(
-      modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+      modifier = Modifier.padding(start = 7.dp, top = 7.dp, bottom = 7.dp, end = 0.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       Box(
         modifier = Modifier
-          .size(width = 112.dp, height = 66.dp)
-          .clip(RoundedCornerShape(10.dp))
+          .size(width = 92.dp, height = 54.dp)
+          .clip(RoundedCornerShape(8.dp))
       ) {
         VideoThumbnail(
           videoUri = video.uri,
@@ -247,15 +249,15 @@ fun VideoListRowCard(
           Surface(
             modifier = Modifier
               .align(Alignment.BottomEnd)
-              .padding(4.dp),
-            shape = RoundedCornerShape(5.dp),
-            color = OledBlack.copy(alpha = 0.8f)
+              .padding(3.dp),
+            shape = RoundedCornerShape(4.dp),
+            color = OledBlack.copy(alpha = 0.82f)
           ) {
             Text(
               text = Formatters.formatDuration(video.durationMs),
-              style = MonoTimeStyle,
+              style = MonoTimeStyle.copy(fontSize = 10.sp, lineHeight = 12.sp),
               color = Color.White,
-              modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+              modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
             )
           }
         }
@@ -265,48 +267,64 @@ fun VideoListRowCard(
             modifier = Modifier
               .align(Alignment.BottomCenter)
               .fillMaxWidth()
-              .height(3.dp),
+              .height(2.5.dp),
             color = ElectricCyan,
             trackColor = Color.White.copy(alpha = 0.25f)
           )
         }
       }
 
-      Spacer(Modifier.width(12.dp))
+      Spacer(Modifier.width(10.dp))
 
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = video.title.substringBeforeLast('.'),
-          style = MaterialTheme.typography.titleMedium,
+          style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 17.5.sp),
           color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 2,
+          maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(5.dp))
+        if (showPath && video.displayPath.isNotBlank()) {
+          Text(
+            text = video.displayPath,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+            color = TextTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+        Spacer(Modifier.height(3.dp))
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
           Surface(
             shape = RoundedCornerShape(4.dp),
             color = SlateElevated
           ) {
             Text(
-              text = video.resolutionLabel,
-              style = MaterialTheme.typography.labelSmall,
+              text = video.extension.uppercase(),
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
               color = SkyAccent,
-              modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+              modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+            )
+          }
+          if (video.width > 0 || video.height > 0) {
+            Text(
+              text = video.resolutionLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+              color = TextSecondary
             )
           }
           if (video.sizeBytes > 0) {
             Text(
               text = Formatters.formatFileSize(video.sizeBytes),
-              style = MaterialTheme.typography.labelSmall,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
               color = TextSecondary
             )
           }
           if (video.hasSubtitles) {
-            CcBadge(label = "EN CC")
+            CcBadge(label = "CC")
           }
         }
       }
@@ -319,7 +337,8 @@ fun VideoListRowCard(
           Icon(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = stringResource(R.string.cd_more_options),
-            tint = TextSecondary
+            tint = TextSecondary,
+            modifier = Modifier.size(19.dp)
           )
         }
         DropdownMenu(
@@ -370,17 +389,17 @@ fun VideoGridCard(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
+      .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onPlay),
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(12.dp),
     color = SlateSurface,
-    border = BorderStroke(1.dp, HairlineBorder)
+    border = BorderStroke(0.5.dp, HairlineBorder)
   ) {
     Column {
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .aspectRatio(16f / 10f)
+          .aspectRatio(16f / 9.5f)
       ) {
         VideoThumbnail(
           videoUri = video.uri,
@@ -392,22 +411,22 @@ fun VideoGridCard(
             label = "CC",
             modifier = Modifier
               .align(Alignment.TopStart)
-              .padding(6.dp)
+              .padding(5.dp)
           )
         }
         if (video.durationMs > 0) {
           Surface(
             modifier = Modifier
               .align(Alignment.BottomEnd)
-              .padding(6.dp),
-            shape = RoundedCornerShape(5.dp),
-            color = OledBlack.copy(alpha = 0.8f)
+              .padding(5.dp),
+            shape = RoundedCornerShape(4.dp),
+            color = OledBlack.copy(alpha = 0.82f)
           ) {
             Text(
               text = Formatters.formatDuration(video.durationMs),
-              style = MonoTimeStyle,
+              style = MonoTimeStyle.copy(fontSize = 10.sp, lineHeight = 12.sp),
               color = Color.White,
-              modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+              modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
             )
           }
         }
@@ -417,7 +436,7 @@ fun VideoGridCard(
             modifier = Modifier
               .align(Alignment.BottomCenter)
               .fillMaxWidth()
-              .height(3.dp),
+              .height(2.5.dp),
             color = ElectricCyan,
             trackColor = Color.White.copy(alpha = 0.25f)
           )
@@ -427,20 +446,24 @@ fun VideoGridCard(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+          .padding(start = 8.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = video.title.substringBeforeLast('.'),
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodyMedium.copy(
+              fontWeight = FontWeight.Medium,
+              fontSize = 12.5.sp,
+              lineHeight = 15.sp
+            ),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
           Text(
             text = "${video.resolutionLabel} · ${Formatters.formatFileSize(video.sizeBytes)}",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = TextSecondary,
             maxLines = 1
           )
@@ -450,7 +473,7 @@ fun VideoGridCard(
             imageVector = Icons.Rounded.AutoAwesome,
             contentDescription = stringResource(R.string.action_generate_subtitles),
             tint = ElectricCyan,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(17.dp)
           )
         }
       }
@@ -467,18 +490,18 @@ fun ContinueWatchingCard(
 ) {
   Surface(
     modifier = modifier
-      .width(196.dp)
-      .clip(RoundedCornerShape(14.dp))
+      .width(156.dp)
+      .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick),
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(12.dp),
     color = SlateSurface,
-    border = BorderStroke(1.dp, HairlineBorder)
+    border = BorderStroke(0.5.dp, HairlineBorder)
   ) {
     Column {
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .height(106.dp)
+          .height(84.dp)
       ) {
         VideoThumbnail(
           videoUri = video.uri,
@@ -490,21 +513,21 @@ fun ContinueWatchingCard(
             label = "CC",
             modifier = Modifier
               .align(Alignment.TopStart)
-              .padding(6.dp)
+              .padding(4.dp)
           )
         }
         Surface(
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(6.dp),
-          shape = RoundedCornerShape(5.dp),
-          color = OledBlack.copy(alpha = 0.8f)
+            .padding(4.dp),
+          shape = RoundedCornerShape(4.dp),
+          color = OledBlack.copy(alpha = 0.82f)
         ) {
           Text(
             text = Formatters.formatDuration(video.lastPositionMs),
-            style = MonoTimeStyle,
+            style = MonoTimeStyle.copy(fontSize = 10.sp, lineHeight = 12.sp),
             color = ElectricCyan,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
           )
         }
         LinearProgressIndicator(
@@ -512,15 +535,19 @@ fun ContinueWatchingCard(
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .height(3.dp),
+            .height(2.5.dp),
           color = ElectricCyan,
           trackColor = Color.White.copy(alpha = 0.25f)
         )
       }
-      Column(modifier = Modifier.padding(10.dp)) {
+      Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
         Text(
           text = video.title.substringBeforeLast('.'),
-          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+          style = MaterialTheme.typography.bodyMedium.copy(
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.5.sp,
+            lineHeight = 15.sp
+          ),
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
@@ -528,7 +555,7 @@ fun ContinueWatchingCard(
         if (video.durationMs > 0) {
           Text(
             text = "of ${Formatters.formatDuration(video.durationMs)}",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = TextTertiary
           )
         }
@@ -549,76 +576,50 @@ fun SubtitleLibraryCard(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(16.dp))
+      .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onPlayVideo),
-    shape = RoundedCornerShape(16.dp),
+    shape = RoundedCornerShape(12.dp),
     color = SlateSurface,
-    border = BorderStroke(1.dp, HairlineBorder)
+    border = BorderStroke(0.5.dp, HairlineBorder)
   ) {
-    Column(modifier = Modifier.padding(14.dp)) {
+    Column(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Surface(
-          shape = RoundedCornerShape(10.dp),
+          shape = RoundedCornerShape(8.dp),
           color = CyanMuted.copy(alpha = 0.7f),
-          modifier = Modifier.size(40.dp)
+          modifier = Modifier.size(34.dp)
         ) {
           Box(contentAlignment = Alignment.Center) {
             Icon(
               imageVector = Icons.Rounded.Subtitles,
               contentDescription = null,
               tint = ElectricCyan,
-              modifier = Modifier.size(20.dp)
+              modifier = Modifier.size(18.dp)
             )
           }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = track.videoTitle.substringBeforeLast('.'),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 17.sp),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
           Text(
             text = "${track.label} · ${track.cueCount} cues",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
             color = SkyAccent,
             maxLines = 1
           )
         }
-      }
-
-      if (track.sampleText.isNotBlank()) {
-        Spacer(Modifier.height(10.dp))
-        Surface(
-          shape = RoundedCornerShape(10.dp),
-          color = SlateElevated,
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Text(
-            text = "\"${track.sampleText}\"",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-          )
-        }
-      }
-
-      Spacer(Modifier.height(6.dp))
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
         IconButton(onClick = onExportSrt, modifier = Modifier.testTag("export_srt_button")) {
           Icon(
             imageVector = Icons.Rounded.SaveAlt,
             contentDescription = stringResource(R.string.action_export_srt),
             tint = ElectricCyan,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
           )
         }
         IconButton(onClick = onShareSrt, modifier = Modifier.testTag("share_srt_button")) {
@@ -626,7 +627,7 @@ fun SubtitleLibraryCard(
             imageVector = Icons.Rounded.IosShare,
             contentDescription = stringResource(R.string.action_share_srt),
             tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(18.dp)
           )
         }
         IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_track_button")) {
@@ -634,9 +635,20 @@ fun SubtitleLibraryCard(
             imageVector = Icons.Rounded.DeleteOutline,
             contentDescription = stringResource(R.string.action_delete_track),
             tint = CinemaError.copy(alpha = 0.85f),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
           )
         }
+      }
+
+      if (track.sampleText.isNotBlank()) {
+        Text(
+          text = "\"${track.sampleText}\"",
+          style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp, lineHeight = 16.sp),
+          color = TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(top = 4.dp, end = 10.dp)
+        )
       }
     }
   }

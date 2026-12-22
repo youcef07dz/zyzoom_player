@@ -2,6 +2,11 @@ package com.example.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,12 +43,16 @@ import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -56,8 +65,10 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -91,8 +102,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.media.ThumbnailLoader
+import com.example.data.model.SortDirection
 import com.example.data.model.SortOrder
 import com.example.data.model.ViewMode
 import com.example.ui.components.TranscriptionStatusBanner
@@ -113,6 +126,7 @@ fun LibraryScreen(
   uiState: LibraryUiState,
   thumbnailLoader: ThumbnailLoader,
   onSelectTab: (LibraryTab) -> Unit,
+  onRequestVideoPermission: () -> Unit,
   onAddFolderClick: () -> Unit,
   onOpenVideoClick: () -> Unit,
   onOpenRootFolder: (com.example.data.model.FolderBrowserItem) -> Unit,
@@ -125,6 +139,7 @@ fun LibraryScreen(
   onSearchQueryChange: (String) -> Unit,
   onToggleViewMode: () -> Unit,
   onSortOrderChange: (SortOrder) -> Unit,
+  onToggleSortDirection: () -> Unit,
   onPlayVideo: (String, String) -> Unit,
   onGenerateSubtitles: (String, String) -> Unit,
   onResetProgress: (String) -> Unit,
@@ -139,6 +154,8 @@ fun LibraryScreen(
   }
 
   var sortMenuOpen by remember { mutableStateOf(false) }
+  val showSortAndViewControls = uiState.activeTab == LibraryTab.VIDEOS ||
+    (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder)
 
   BoxWithConstraints(
     modifier = Modifier
@@ -154,7 +171,7 @@ fun LibraryScreen(
           contentColor = MaterialTheme.colorScheme.onSurface,
           modifier = Modifier.fillMaxHeight()
         ) {
-          Spacer(Modifier.height(16.dp))
+          Spacer(Modifier.height(12.dp))
           LibraryTab.entries.forEach { tab ->
             val selected = uiState.activeTab == tab
             NavigationRailItem(
@@ -163,10 +180,11 @@ fun LibraryScreen(
               icon = {
                 Icon(
                   imageVector = tabIcon(tab, selected),
-                  contentDescription = tab.label
+                  contentDescription = tab.label,
+                  modifier = Modifier.size(20.dp)
                 )
               },
-              label = { Text(tab.label) },
+              label = { Text(tab.label, fontSize = 11.sp) },
               colors = NavigationRailItemDefaults.colors(
                 selectedIconColor = ElectricCyan,
                 selectedTextColor = ElectricCyan,
@@ -194,6 +212,7 @@ fun LibraryScreen(
               )
           ) {
             TopAppBar(
+              expandedHeight = 52.dp,
               colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent,
                 titleContentColor = MaterialTheme.colorScheme.onBackground
@@ -207,7 +226,8 @@ fun LibraryScreen(
                     Icon(
                       imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                       contentDescription = stringResource(R.string.cd_back),
-                      tint = MaterialTheme.colorScheme.onSurface
+                      tint = MaterialTheme.colorScheme.onSurface,
+                      modifier = Modifier.size(21.dp)
                     )
                   }
                 }
@@ -216,35 +236,35 @@ fun LibraryScreen(
                 if (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder) {
                   Text(
                     text = uiState.currentFolderNode?.title ?: stringResource(R.string.nav_folders),
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                   )
                 } else {
                   Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                      shape = RoundedCornerShape(8.dp),
+                      shape = RoundedCornerShape(7.dp),
                       color = CyanMuted,
                       border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
-                      modifier = Modifier.size(30.dp)
+                      modifier = Modifier.size(26.dp)
                     ) {
                       Box(contentAlignment = Alignment.Center) {
                         Icon(
                           imageVector = Icons.Rounded.Subtitles,
                           contentDescription = null,
                           tint = ElectricCyan,
-                          modifier = Modifier.size(18.dp)
+                          modifier = Modifier.size(16.dp)
                         )
                       }
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                       text = if (uiState.activeTab == LibraryTab.FOLDERS) {
                         stringResource(R.string.app_name)
                       } else {
                         uiState.activeTab.label
                       },
-                      style = MaterialTheme.typography.headlineMedium,
+                      style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
                       fontWeight = FontWeight.Bold
                     )
                   }
@@ -258,10 +278,11 @@ fun LibraryScreen(
                   Icon(
                     imageVector = if (uiState.isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
                     contentDescription = stringResource(R.string.cd_search),
-                    tint = MaterialTheme.colorScheme.onSurface
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(21.dp)
                   )
                 }
-                if (uiState.activeTab == LibraryTab.FOLDERS && uiState.isInsideFolder) {
+                if (showSortAndViewControls) {
                   IconButton(
                     onClick = onToggleViewMode,
                     modifier = Modifier.testTag("view_mode_toggle_button")
@@ -273,7 +294,8 @@ fun LibraryScreen(
                         Icons.AutoMirrored.Rounded.ViewList
                       },
                       contentDescription = stringResource(R.string.cd_toggle_view),
-                      tint = MaterialTheme.colorScheme.onSurface
+                      tint = MaterialTheme.colorScheme.onSurface,
+                      modifier = Modifier.size(21.dp)
                     )
                   }
                   Box {
@@ -284,31 +306,27 @@ fun LibraryScreen(
                       Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Sort,
                         contentDescription = stringResource(R.string.cd_sort),
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(21.dp)
                       )
                     }
-                    DropdownMenu(
+                    SortDropdownMenu(
                       expanded = sortMenuOpen,
-                      onDismissRequest = { sortMenuOpen = false },
-                      containerColor = SlateElevated
-                    ) {
-                      SortOrder.entries.forEach { order ->
-                        DropdownMenuItem(
-                          text = {
-                            Text(
-                              text = order.label,
-                              color = if (uiState.prefs.sortOrder == order) ElectricCyan else MaterialTheme.colorScheme.onSurface
-                            )
-                          },
-                          onClick = {
-                            sortMenuOpen = false
-                            onSortOrderChange(order)
-                          }
-                        )
+                      activeOrder = uiState.prefs.sortOrder,
+                      activeDirection = uiState.prefs.sortDirection,
+                      onDismiss = { sortMenuOpen = false },
+                      onSelectOrder = {
+                        sortMenuOpen = false
+                        onSortOrderChange(it)
+                      },
+                      onToggleDirection = {
+                        sortMenuOpen = false
+                        onToggleSortDirection()
                       }
-                    }
+                    )
                   }
-                } else if (uiState.activeTab == LibraryTab.FOLDERS) {
+                }
+                if (!showSortAndViewControls && uiState.activeTab == LibraryTab.FOLDERS) {
                   IconButton(
                     onClick = onOpenVideoClick,
                     modifier = Modifier.testTag("open_single_video_icon")
@@ -316,44 +334,61 @@ fun LibraryScreen(
                     Icon(
                       imageVector = Icons.Rounded.PlayCircleOutline,
                       contentDescription = stringResource(R.string.action_open_video),
-                      tint = ElectricCyan
+                      tint = ElectricCyan,
+                      modifier = Modifier.size(21.dp)
                     )
                   }
-                  if (uiState.rootFolders.isNotEmpty()) {
-                    IconButton(
-                      onClick = onRefresh,
-                      modifier = Modifier.testTag("refresh_folders_button")
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh folders",
-                        tint = TextSecondary
-                      )
-                    }
+                }
+                if (uiState.activeTab == LibraryTab.FOLDERS || uiState.activeTab == LibraryTab.VIDEOS) {
+                  IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag("refresh_folders_button")
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Refresh,
+                      contentDescription = "Rescan videos",
+                      tint = TextSecondary,
+                      modifier = Modifier.size(20.dp)
+                    )
                   }
                 }
               }
             )
 
-            AnimatedVisibility(visible = uiState.isSearchOpen) {
+            if (uiState.isScanningDevice) {
+              LinearProgressIndicator(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(2.dp),
+                color = ElectricCyan,
+                trackColor = Color.Transparent
+              )
+            }
+
+            AnimatedVisibility(
+              visible = uiState.isSearchOpen,
+              enter = expandVertically(tween(140)) + fadeIn(tween(120)),
+              exit = shrinkVertically(tween(120)) + fadeOut(tween(100))
+            ) {
               OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search folders, videos, or subtitles…", color = TextTertiary) },
+                placeholder = { Text("Search title, format, or path…", color = TextTertiary, fontSize = 13.5.sp) },
                 singleLine = true,
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ElectricCyan) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ElectricCyan, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                   if (uiState.searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchQueryChange("") }) {
                       Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.cd_clear_search),
-                        tint = TextSecondary
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
                       )
                     }
                   }
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                   focusedContainerColor = SlateSurface,
                   unfocusedContainerColor = SlateSurface,
@@ -364,8 +399,18 @@ fun LibraryScreen(
                 ),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(horizontal = 16.dp, vertical = 6.dp)
+                  .padding(horizontal = 12.dp, vertical = 4.dp)
                   .testTag("library_search_input")
+              )
+            }
+
+            if (showSortAndViewControls) {
+              SortStatusStrip(
+                count = if (uiState.activeTab == LibraryTab.VIDEOS) uiState.allVideos.size else uiState.currentVideos.size,
+                sortOrder = uiState.prefs.sortOrder,
+                sortDirection = uiState.prefs.sortDirection,
+                onOpenSortMenu = { sortMenuOpen = true },
+                onToggleDirection = onToggleSortDirection
               )
             }
 
@@ -383,7 +428,7 @@ fun LibraryScreen(
               onClick = onAddFolderClick,
               containerColor = ElectricCyan,
               contentColor = OnElectricCyan,
-              shape = RoundedCornerShape(16.dp),
+              shape = RoundedCornerShape(14.dp),
               modifier = Modifier.testTag("add_folder_fab")
             ) {
               Icon(
@@ -407,10 +452,11 @@ fun LibraryScreen(
                   icon = {
                     Icon(
                       imageVector = tabIcon(tab, selected),
-                      contentDescription = tab.label
+                      contentDescription = tab.label,
+                      modifier = Modifier.size(20.dp)
                     )
                   },
-                  label = { Text(tab.label) },
+                  label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
                   colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = ElectricCyan,
                     selectedTextColor = ElectricCyan,
@@ -436,6 +482,7 @@ fun LibraryScreen(
                 FoldersRootContent(
                   uiState = uiState,
                   thumbnailLoader = thumbnailLoader,
+                  onRequestVideoPermission = onRequestVideoPermission,
                   onAddFolderClick = onAddFolderClick,
                   onOpenVideoClick = onOpenVideoClick,
                   onOpenRootFolder = onOpenRootFolder,
@@ -453,6 +500,16 @@ fun LibraryScreen(
                 )
               }
             }
+
+            LibraryTab.VIDEOS -> AllVideosTabContent(
+              uiState = uiState,
+              thumbnailLoader = thumbnailLoader,
+              onRequestVideoPermission = onRequestVideoPermission,
+              onOpenVideoClick = onOpenVideoClick,
+              onPlayVideo = onPlayVideo,
+              onGenerateSubtitles = onGenerateSubtitles,
+              onResetProgress = onResetProgress
+            )
 
             LibraryTab.RECENT -> RecentTabContent(
               uiState = uiState,
@@ -479,7 +536,7 @@ fun LibraryScreen(
             onOpenCompleted = onPlayVideo,
             modifier = Modifier
               .align(Alignment.BottomCenter)
-              .padding(bottom = 8.dp)
+              .padding(bottom = 6.dp)
           )
         }
       }
@@ -489,8 +546,143 @@ fun LibraryScreen(
 
 private fun tabIcon(tab: LibraryTab, selected: Boolean) = when (tab) {
   LibraryTab.FOLDERS -> if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder
+  LibraryTab.VIDEOS -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
   LibraryTab.RECENT -> if (selected) Icons.Rounded.History else Icons.Outlined.History
   LibraryTab.SUBTITLES -> if (selected) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles
+}
+
+@Composable
+private fun SortDropdownMenu(
+  expanded: Boolean,
+  activeOrder: SortOrder,
+  activeDirection: SortDirection,
+  onDismiss: () -> Unit,
+  onSelectOrder: (SortOrder) -> Unit,
+  onToggleDirection: () -> Unit
+) {
+  DropdownMenu(
+    expanded = expanded,
+    onDismissRequest = onDismiss,
+    containerColor = SlateElevated
+  ) {
+    SortOrder.entries.forEach { order ->
+      val selected = activeOrder == order
+      DropdownMenuItem(
+        text = {
+          Text(
+            text = order.label,
+            color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+          )
+        },
+        trailingIcon = if (selected) {
+          {
+            Icon(
+              imageVector = if (activeDirection == SortDirection.ASC) {
+                Icons.Rounded.ArrowUpward
+              } else {
+                Icons.Rounded.ArrowDownward
+              },
+              contentDescription = activeDirection.label,
+              tint = ElectricCyan,
+              modifier = Modifier.size(16.dp)
+            )
+          }
+        } else null,
+        onClick = { onSelectOrder(order) }
+      )
+    }
+    HorizontalDivider(color = HairlineBorder)
+    DropdownMenuItem(
+      text = {
+        Text(
+          text = if (activeDirection == SortDirection.ASC) "Ascending (A→Z / Low→High)" else "Descending (Z→A / High→Low)",
+          color = TextSecondary,
+          fontSize = 12.sp
+        )
+      },
+      leadingIcon = {
+        Icon(
+          imageVector = if (activeDirection == SortDirection.ASC) {
+            Icons.Rounded.ArrowUpward
+          } else {
+            Icons.Rounded.ArrowDownward
+          },
+          contentDescription = null,
+          tint = ElectricCyan,
+          modifier = Modifier.size(16.dp)
+        )
+      },
+      onClick = onToggleDirection
+    )
+  }
+}
+
+@Composable
+private fun SortStatusStrip(
+  count: Int,
+  sortOrder: SortOrder,
+  sortDirection: SortDirection,
+  onOpenSortMenu: () -> Unit,
+  onToggleDirection: () -> Unit
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 12.dp, vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween
+  ) {
+    Text(
+      text = "$count ${if (count == 1) "video" else "videos"}",
+      style = MaterialTheme.typography.labelSmall,
+      color = TextSecondary
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = SlateSurface,
+        border = BorderStroke(0.5.dp, HairlineBorder),
+        onClick = onOpenSortMenu,
+        modifier = Modifier.testTag("sort_chip")
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+          Text(
+            text = "Sort: ${sortOrder.label}",
+            style = MaterialTheme.typography.labelSmall,
+            color = ElectricCyan
+          )
+        }
+      }
+      Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = SlateSurface,
+        border = BorderStroke(0.5.dp, HairlineBorder),
+        onClick = onToggleDirection,
+        modifier = Modifier.testTag("sort_direction_chip")
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Icon(
+            imageVector = if (sortDirection == SortDirection.ASC) {
+              Icons.Rounded.ArrowUpward
+            } else {
+              Icons.Rounded.ArrowDownward
+            },
+            contentDescription = sortDirection.label,
+            tint = ElectricCyan,
+            modifier = Modifier.size(13.dp)
+          )
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -499,19 +691,19 @@ private fun BreadcrumbBar(
   onNavigate: (Int) -> Unit
 ) {
   LazyRow(
-    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(2.dp)
   ) {
     item {
       Text(
         text = "Library",
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
         color = TextSecondary,
         modifier = Modifier
-          .clip(RoundedCornerShape(8.dp))
+          .clip(RoundedCornerShape(6.dp))
           .clickable { onNavigate(-1) }
-          .padding(horizontal = 8.dp, vertical = 6.dp)
+          .padding(horizontal = 6.dp, vertical = 4.dp)
       )
     }
     itemsIndexed(nodes) { index, node ->
@@ -520,18 +712,18 @@ private fun BreadcrumbBar(
           imageVector = Icons.Rounded.ChevronRight,
           contentDescription = null,
           tint = TextTertiary,
-          modifier = Modifier.size(16.dp)
+          modifier = Modifier.size(14.dp)
         )
         val isLast = index == nodes.lastIndex
         Text(
           text = node.title,
-          style = MaterialTheme.typography.labelLarge,
+          style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
           color = if (isLast) ElectricCyan else TextSecondary,
           maxLines = 1,
           modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable(enabled = !isLast) { onNavigate(index) }
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
         )
       }
     }
@@ -542,14 +734,17 @@ private fun BreadcrumbBar(
 private fun FoldersRootContent(
   uiState: LibraryUiState,
   thumbnailLoader: ThumbnailLoader,
+  onRequestVideoPermission: () -> Unit,
   onAddFolderClick: () -> Unit,
   onOpenVideoClick: () -> Unit,
   onOpenRootFolder: (com.example.data.model.FolderBrowserItem) -> Unit,
   onRemoveRootFolder: (String) -> Unit,
   onPlayVideo: (String, String) -> Unit
 ) {
-  if (uiState.rootFolders.isEmpty() && uiState.recentVideos.isEmpty()) {
+  if (uiState.rootFolders.isEmpty() && uiState.recentVideos.isEmpty() && !uiState.isScanningDevice) {
     EmptyLibraryHero(
+      hasVideoPermission = uiState.hasVideoPermission,
+      onRequestVideoPermission = onRequestVideoPermission,
       onAddFolderClick = onAddFolderClick,
       onOpenVideoClick = onOpenVideoClick
     )
@@ -557,21 +752,20 @@ private fun FoldersRootContent(
   }
 
   LazyColumn(
-    contentPadding = PaddingValues(
-      start = 16.dp,
-      end = 16.dp,
-      top = 8.dp,
-      bottom = 96.dp
-    ),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+    verticalArrangement = Arrangement.spacedBy(7.dp),
     modifier = Modifier.fillMaxSize()
   ) {
-    if (uiState.recentVideos.isNotEmpty() && uiState.searchQuery.isBlank()) {
+    if (!uiState.hasVideoPermission) {
       item {
-        SectionHeader(title = "Continue Watching")
+        PermissionScanBanner(onGrantClick = onRequestVideoPermission)
       }
+    }
+
+    if (uiState.recentVideos.isNotEmpty() && uiState.searchQuery.isBlank()) {
+      item { SectionHeader(title = "Continue Watching") }
       item {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(uiState.recentVideos.take(10), key = { it.uri }) { video ->
             ContinueWatchingCard(
               video = video,
@@ -581,7 +775,7 @@ private fun FoldersRootContent(
           }
         }
       }
-      item { Spacer(Modifier.height(4.dp)) }
+      item { Spacer(Modifier.height(2.dp)) }
     }
 
     item {
@@ -590,42 +784,136 @@ private fun FoldersRootContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        SectionHeader(title = "Video Folders")
+        SectionHeader(title = "Folders (${uiState.rootFolders.size})")
         Surface(
           shape = RoundedCornerShape(99.dp),
           color = SlateSurface,
-          border = BorderStroke(1.dp, HairlineBorder)
+          border = BorderStroke(0.5.dp, HairlineBorder)
         ) {
           Text(
-            text = stringResource(R.string.label_offline_engine),
-            style = MaterialTheme.typography.labelSmall,
+            text = "Vosk EN-US Offline",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = ElectricCyan,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
           )
         }
       }
     }
 
-    if (uiState.rootFolders.isEmpty()) {
-      item {
-        OutlinedButton(
-          onClick = onAddFolderClick,
-          modifier = Modifier.fillMaxWidth(),
-          border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f))
-        ) {
-          Icon(Icons.Rounded.CreateNewFolder, null, tint = ElectricCyan)
-          Spacer(Modifier.width(8.dp))
-          Text(stringResource(R.string.action_add_folder), color = ElectricCyan)
-        }
-      }
-    } else {
-      items(uiState.rootFolders, key = { it.uri }) { folder ->
-        FolderRowCard(
-          folder = folder,
+    items(uiState.rootFolders, key = { it.uri }) { folder ->
+      FolderRowCard(
+        folder = folder,
+        thumbnailLoader = thumbnailLoader,
+        onClick = { onOpenRootFolder(folder) },
+        onRemove = if (folder.isRootLink) ({ onRemoveRootFolder(folder.uri) }) else null
+      )
+    }
+  }
+}
+
+@Composable
+private fun AllVideosTabContent(
+  uiState: LibraryUiState,
+  thumbnailLoader: ThumbnailLoader,
+  onRequestVideoPermission: () -> Unit,
+  onOpenVideoClick: () -> Unit,
+  onPlayVideo: (String, String) -> Unit,
+  onGenerateSubtitles: (String, String) -> Unit,
+  onResetProgress: (String) -> Unit
+) {
+  if (!uiState.hasVideoPermission && uiState.allVideos.isEmpty()) {
+    SimpleEmptyState(
+      icon = Icons.Rounded.PermMedia,
+      title = "Auto-scan device videos",
+      body = "Allow video access so SubFrame can automatically list every video and sort by size, duration, date, title, type, or path.",
+      primaryActionLabel = "Allow & Scan Videos",
+      onPrimaryAction = onRequestVideoPermission
+    )
+    return
+  }
+
+  if (uiState.allVideos.isEmpty() && !uiState.isScanningDevice) {
+    SimpleEmptyState(
+      icon = Icons.Rounded.VideoLibrary,
+      title = "No videos found",
+      body = "Add videos to your device or open a video file directly.",
+      primaryActionLabel = stringResource(R.string.action_open_video),
+      onPrimaryAction = onOpenVideoClick
+    )
+    return
+  }
+
+  if (uiState.prefs.viewMode == ViewMode.GRID) {
+    LazyVerticalGrid(
+      columns = GridCells.Adaptive(minSize = 148.dp),
+      contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.fillMaxSize()
+    ) {
+      items(uiState.allVideos, key = { it.uri }) { video ->
+        VideoGridCard(
+          video = video,
           thumbnailLoader = thumbnailLoader,
-          onClick = { onOpenRootFolder(folder) },
-          onRemove = { onRemoveRootFolder(folder.uri) }
+          onPlay = { onPlayVideo(video.uri, video.title) },
+          onGenerateSubtitles = { onGenerateSubtitles(video.uri, video.title) }
         )
+      }
+    }
+  } else {
+    LazyColumn(
+      contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.fillMaxSize()
+    ) {
+      items(uiState.allVideos, key = { it.uri }) { video ->
+        VideoListRowCard(
+          video = video,
+          thumbnailLoader = thumbnailLoader,
+          onPlay = { onPlayVideo(video.uri, video.title) },
+          onGenerateSubtitles = { onGenerateSubtitles(video.uri, video.title) },
+          onResetProgress = { onResetProgress(video.uri) },
+          showPath = true
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun PermissionScanBanner(onGrantClick: () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = CyanMuted.copy(alpha = 0.45f),
+    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Icon(Icons.Rounded.PermMedia, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+      Spacer(Modifier.width(10.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Auto-scan all videos",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+          text = "Grant access to list & sort device folders automatically.",
+          style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
+          color = TextSecondary
+        )
+      }
+      Button(
+        onClick = onGrantClick,
+        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OnElectricCyan),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = Modifier.height(36.dp)
+      ) {
+        Text("Scan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
       }
     }
   }
@@ -642,7 +930,7 @@ private fun FolderDetailContent(
 ) {
   if (uiState.isLoadingFolder) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-      CircularProgressIndicator(color = ElectricCyan)
+      CircularProgressIndicator(color = ElectricCyan, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
     }
     return
   }
@@ -658,10 +946,10 @@ private fun FolderDetailContent(
 
   if (uiState.prefs.viewMode == ViewMode.GRID && uiState.currentSubfolders.isEmpty()) {
     LazyVerticalGrid(
-      columns = GridCells.Adaptive(minSize = 160.dp),
-      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      columns = GridCells.Adaptive(minSize = 148.dp),
+      contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.fillMaxSize()
     ) {
       items(uiState.currentVideos, key = { it.uri }) { video ->
@@ -677,8 +965,8 @@ private fun FolderDetailContent(
   }
 
   LazyColumn(
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
     modifier = Modifier.fillMaxSize()
   ) {
     if (uiState.currentSubfolders.isNotEmpty()) {
@@ -694,16 +982,18 @@ private fun FolderDetailContent(
     }
 
     if (uiState.currentVideos.isNotEmpty()) {
-      item {
-        Spacer(Modifier.height(if (uiState.currentSubfolders.isNotEmpty()) 6.dp else 0.dp))
-        SectionHeader(title = "Videos (${uiState.currentVideos.size})")
+      if (uiState.currentSubfolders.isNotEmpty()) {
+        item {
+          Spacer(Modifier.height(4.dp))
+          SectionHeader(title = "Videos (${uiState.currentVideos.size})")
+        }
       }
       if (uiState.prefs.viewMode == ViewMode.GRID) {
         val chunked = uiState.currentVideos.chunked(2)
         items(chunked.size) { rowIdx ->
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             chunked[rowIdx].forEach { video ->
               VideoGridCard(
@@ -726,7 +1016,8 @@ private fun FolderDetailContent(
             thumbnailLoader = thumbnailLoader,
             onPlay = { onPlayVideo(video.uri, video.title) },
             onGenerateSubtitles = { onGenerateSubtitles(video.uri, video.title) },
-            onResetProgress = { onResetProgress(video.uri) }
+            onResetProgress = { onResetProgress(video.uri) },
+            showPath = uiState.prefs.sortOrder == SortOrder.PATH
           )
         }
       }
@@ -755,8 +1046,8 @@ private fun RecentTabContent(
   }
 
   LazyColumn(
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
     modifier = Modifier.fillMaxSize()
   ) {
     items(uiState.recentVideos, key = { it.uri }) { video ->
@@ -765,7 +1056,8 @@ private fun RecentTabContent(
         thumbnailLoader = thumbnailLoader,
         onPlay = { onPlayVideo(video.uri, video.title) },
         onGenerateSubtitles = { onGenerateSubtitles(video.uri, video.title) },
-        onResetProgress = { onResetProgress(video.uri) }
+        onResetProgress = { onResetProgress(video.uri) },
+        showPath = true
       )
     }
   }
@@ -789,8 +1081,8 @@ private fun SubtitlesTabContent(
   }
 
   LazyColumn(
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+    verticalArrangement = Arrangement.spacedBy(7.dp),
     modifier = Modifier.fillMaxSize()
   ) {
     items(uiState.subtitleTracks, key = { it.trackId }) { track ->
@@ -807,17 +1099,19 @@ private fun SubtitlesTabContent(
 
 @Composable
 private fun EmptyLibraryHero(
+  hasVideoPermission: Boolean,
+  onRequestVideoPermission: () -> Unit,
   onAddFolderClick: () -> Unit,
   onOpenVideoClick: () -> Unit
 ) {
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .padding(horizontal = 24.dp),
+      .padding(horizontal = 20.dp),
     contentAlignment = Alignment.Center
   ) {
     Column(
-      modifier = Modifier.widthIn(max = 420.dp),
+      modifier = Modifier.widthIn(max = 380.dp),
       horizontalAlignment = Alignment.CenterHorizontally
     ) {
       Image(
@@ -826,74 +1120,81 @@ private fun EmptyLibraryHero(
         contentScale = ContentScale.Crop,
         modifier = Modifier
           .fillMaxWidth()
-          .height(210.dp)
-          .clip(RoundedCornerShape(24.dp))
+          .height(168.dp)
+          .clip(RoundedCornerShape(18.dp))
       )
-      Spacer(Modifier.height(24.dp))
+      Spacer(Modifier.height(16.dp))
       Text(
         text = stringResource(R.string.empty_library_title),
-        style = MaterialTheme.typography.headlineMedium,
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.Center
       )
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(6.dp))
       Text(
         text = stringResource(R.string.empty_library_body),
-        style = MaterialTheme.typography.bodyLarge,
+        style = MaterialTheme.typography.bodyMedium,
         color = TextSecondary,
         textAlign = TextAlign.Center
       )
-      Spacer(Modifier.height(16.dp))
-      Surface(
-        shape = RoundedCornerShape(99.dp),
-        color = CyanMuted.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.4f))
-      ) {
-        Text(
-          text = stringResource(R.string.label_offline_engine),
-          style = MaterialTheme.typography.labelSmall,
-          color = ElectricCyan,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
+      Spacer(Modifier.height(18.dp))
+      if (!hasVideoPermission) {
+        Button(
+          onClick = onRequestVideoPermission,
+          shape = RoundedCornerShape(12.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = ElectricCyan,
+            contentColor = OnElectricCyan
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("empty_scan_videos_button")
+        ) {
+          Icon(Icons.Rounded.PermMedia, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Auto-Scan Device Videos", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(10.dp))
       }
-      Spacer(Modifier.height(28.dp))
-      Button(
-        onClick = onAddFolderClick,
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(
-          containerColor = ElectricCyan,
-          contentColor = OnElectricCyan
-        ),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(52.dp)
-          .testTag("empty_add_folder_button")
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null)
-        Spacer(Modifier.width(8.dp))
-        Text(
-          text = stringResource(R.string.action_add_folder),
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.SemiBold
-        )
-      }
-      Spacer(Modifier.height(12.dp))
-      OutlinedButton(
-        onClick = onOpenVideoClick,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(52.dp)
-          .testTag("empty_open_video_button")
-      ) {
-        Icon(Icons.Rounded.PlayCircleOutline, contentDescription = null, tint = ElectricCyan)
-        Spacer(Modifier.width(8.dp))
-        Text(
-          text = stringResource(R.string.action_open_video),
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface
-        )
+        OutlinedButton(
+          onClick = onAddFolderClick,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, if (hasVideoPermission) ElectricCyan else HairlineBorder),
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .testTag("empty_add_folder_button")
+        ) {
+          Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = stringResource(R.string.action_add_folder),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+        }
+        OutlinedButton(
+          onClick = onOpenVideoClick,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, HairlineBorder),
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .testTag("empty_open_video_button")
+        ) {
+          Icon(Icons.Rounded.PlayCircleOutline, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = stringResource(R.string.action_open_video),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+        }
       }
     }
   }
@@ -910,36 +1211,36 @@ private fun SimpleEmptyState(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .padding(horizontal = 32.dp),
+      .padding(horizontal = 28.dp),
     contentAlignment = Alignment.Center
   ) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      modifier = Modifier.widthIn(max = 360.dp)
+      modifier = Modifier.widthIn(max = 320.dp)
     ) {
       Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = SlateSurface,
-        border = BorderStroke(1.dp, HairlineBorder),
-        modifier = Modifier.size(72.dp)
+        border = BorderStroke(0.5.dp, HairlineBorder),
+        modifier = Modifier.size(56.dp)
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = ElectricCyan.copy(alpha = 0.8f),
-            modifier = Modifier.size(34.dp)
+            tint = ElectricCyan.copy(alpha = 0.85f),
+            modifier = Modifier.size(28.dp)
           )
         }
       }
-      Spacer(Modifier.height(18.dp))
+      Spacer(Modifier.height(14.dp))
       Text(
         text = title,
-        style = MaterialTheme.typography.titleLarge,
+        style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.Center
       )
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(6.dp))
       Text(
         text = body,
         style = MaterialTheme.typography.bodyMedium,
@@ -947,16 +1248,17 @@ private fun SimpleEmptyState(
         textAlign = TextAlign.Center
       )
       if (primaryActionLabel != null && onPrimaryAction != null) {
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
         Button(
           onClick = onPrimaryAction,
           colors = ButtonDefaults.buttonColors(
             containerColor = ElectricCyan,
             contentColor = OnElectricCyan
           ),
-          shape = RoundedCornerShape(14.dp)
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.height(48.dp)
         ) {
-          Text(primaryActionLabel)
+          Text(primaryActionLabel, fontWeight = FontWeight.SemiBold)
         }
       }
     }
@@ -967,8 +1269,8 @@ private fun SimpleEmptyState(
 private fun SectionHeader(title: String) {
   Text(
     text = title,
-    style = MaterialTheme.typography.titleMedium,
+    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp, letterSpacing = 0.4.sp),
     color = TextSecondary,
-    modifier = Modifier.padding(vertical = 4.dp)
+    modifier = Modifier.padding(vertical = 2.dp, horizontal = 2.dp)
   )
 }

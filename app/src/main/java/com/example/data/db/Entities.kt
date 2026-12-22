@@ -26,6 +26,7 @@ data class VideoMetaEntity(
   val rootTreeUri: String?,
   val title: String,
   val extension: String,
+  val displayPath: String = "",
   val durationMs: Long = 0L,
   val sizeBytes: Long = 0L,
   val width: Int = 0,
@@ -53,6 +54,7 @@ data class SubtitleTrackEntity(
   companion object {
     const val SOURCE_VOSK_EN = "GENERATED_VOSK_EN"
     const val SOURCE_IMPORTED_SRT = "IMPORTED_SRT"
+    const val SOURCE_TRANSLATED_AR = "TRANSLATED_AR"
   }
 }
 

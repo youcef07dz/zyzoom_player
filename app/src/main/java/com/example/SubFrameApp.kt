@@ -7,6 +7,7 @@ import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
 import com.example.data.subtitle.OfflineSttEngine
+import com.example.data.subtitle.SubtitleTranslator
 
 class SubFrameApp : Application() {
   lateinit var database: SubFrameDatabase
@@ -18,6 +19,8 @@ class SubFrameApp : Application() {
   lateinit var subtitleRepository: SubtitleRepository
     private set
   lateinit var offlineSttEngine: OfflineSttEngine
+    private set
+  lateinit var subtitleTranslator: SubtitleTranslator
     private set
   lateinit var thumbnailLoader: ThumbnailLoader
     private set
@@ -39,6 +42,10 @@ class SubFrameApp : Application() {
     )
     offlineSttEngine = OfflineSttEngine(
       context = this,
+      subtitleRepository = subtitleRepository,
+      mediaLibraryRepository = mediaLibraryRepository
+    )
+    subtitleTranslator = SubtitleTranslator(
       subtitleRepository = subtitleRepository,
       mediaLibraryRepository = mediaLibraryRepository
     )

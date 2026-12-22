@@ -15,10 +15,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.repository.MediaLibraryRepository
 import com.example.ui.library.LibraryEvent
 import com.example.ui.library.LibraryScreen
 import com.example.ui.library.LibraryViewModel
@@ -76,6 +78,22 @@ private fun SubFrameRoot(
     )
   )
 
+  val videoPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    libraryViewModel.onVideoPermissionUpdated(granted)
+  }
+
+  var askedAutoPermission by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(Unit) {
+    val alreadyGranted = MediaLibraryRepository.hasVideoPermission(context)
+    libraryViewModel.onVideoPermissionUpdated(alreadyGranted)
+    if (!alreadyGranted && !askedAutoPermission && initialExternalUri == null) {
+      askedAutoPermission = true
+      videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
+    }
+  }
+
   val openFolderLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocumentTree()
   ) { uri: Uri? ->
@@ -129,7 +147,8 @@ private fun SubFrameRoot(
         mediaRepo = app.mediaLibraryRepository,
         subtitleRepo = app.subtitleRepository,
         prefsRepo = app.preferencesRepository,
-        sttEngine = app.offlineSttEngine
+        sttEngine = app.offlineSttEngine,
+        subtitleTranslator = app.subtitleTranslator
       )
     )
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
@@ -174,6 +193,9 @@ private fun SubFrameRoot(
       onGenerateEnglishSubtitles = playerViewModel::generateEnglishSubtitles,
       onCancelTranscription = playerViewModel::cancelTranscription,
       onDismissTranscription = playerViewModel::dismissTranscriptionState,
+      onTranslateToArabic = playerViewModel::translateToArabic,
+      onCancelTranslation = playerViewModel::cancelTranslation,
+      onDismissTranslation = playerViewModel::dismissTranslationState,
       onSelectTrack = playerViewModel::selectTrack,
       onImportSrtClick = { importSrtLauncher.launch(arrayOf("*/*")) },
       onExportSrt = playerViewModel::requestExportSrt,
@@ -193,6 +215,9 @@ private fun SubFrameRoot(
       uiState = libraryUiState,
       thumbnailLoader = app.thumbnailLoader,
       onSelectTab = libraryViewModel::selectTab,
+      onRequestVideoPermission = {
+        videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
+      },
       onAddFolderClick = { openFolderLauncher.launch(null) },
       onOpenVideoClick = { openVideoLauncher.launch(arrayOf("video/*")) },
       onOpenRootFolder = libraryViewModel::openRootFolder,
@@ -205,6 +230,7 @@ private fun SubFrameRoot(
       onSearchQueryChange = libraryViewModel::updateSearchQuery,
       onToggleViewMode = libraryViewModel::toggleViewMode,
       onSortOrderChange = libraryViewModel::setSortOrder,
+      onToggleSortDirection = libraryViewModel::toggleSortDirection,
       onPlayVideo = { uri, title -> activePlayer = ActivePlayerRoute(uri, title) },
       onGenerateSubtitles = libraryViewModel::generateSubtitlesForVideo,
       onResetProgress = libraryViewModel::resetVideoProgress,

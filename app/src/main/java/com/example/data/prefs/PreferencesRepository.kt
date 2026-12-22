@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.SortDirection
 import com.example.data.model.SortOrder
 import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
@@ -27,6 +28,7 @@ class PreferencesRepository(private val context: Context) {
     val SYNC_OFFSET_MS = longPreferencesKey("sync_offset_ms")
     val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
     val SORT_ORDER = stringPreferencesKey("sort_order")
+    val SORT_DIRECTION = stringPreferencesKey("sort_direction")
     val VIEW_MODE = stringPreferencesKey("view_mode")
   }
 
@@ -40,8 +42,12 @@ class PreferencesRepository(private val context: Context) {
       bottomMarginDp = (prefs[Keys.BOTTOM_MARGIN_DP] ?: 44f).coerceIn(12f, 160f),
       syncOffsetMs = (prefs[Keys.SYNC_OFFSET_MS] ?: 0L).coerceIn(-10_000L, 10_000L),
       defaultPlaybackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
-      sortOrder = prefs[Keys.SORT_ORDER]?.let { runCatching { SortOrder.valueOf(it) }.getOrNull() }
-        ?: SortOrder.NAME,
+      sortOrder = prefs[Keys.SORT_ORDER]?.let { raw ->
+        // Handle legacy "NAME" key gracefully
+        if (raw == "NAME") SortOrder.TITLE else runCatching { SortOrder.valueOf(raw) }.getOrNull()
+      } ?: SortOrder.DATE,
+      sortDirection = prefs[Keys.SORT_DIRECTION]?.let { runCatching { SortDirection.valueOf(it) }.getOrNull() }
+        ?: SortDirection.DESC,
       viewMode = prefs[Keys.VIEW_MODE]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() }
         ?: ViewMode.LIST
     )
@@ -73,6 +79,10 @@ class PreferencesRepository(private val context: Context) {
 
   suspend fun updateSortOrder(order: SortOrder) {
     context.subFrameDataStore.edit { it[Keys.SORT_ORDER] = order.name }
+  }
+
+  suspend fun updateSortDirection(direction: SortDirection) {
+    context.subFrameDataStore.edit { it[Keys.SORT_DIRECTION] = direction.name }
   }
 
   suspend fun updateViewMode(mode: ViewMode) {

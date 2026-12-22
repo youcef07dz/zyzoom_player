@@ -15,6 +15,8 @@ import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
 import com.example.data.subtitle.OfflineSttEngine
+import com.example.data.subtitle.SubtitleTranslator
+import com.example.data.subtitle.TranslationState
 import com.example.ui.library.PendingSrtExport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -35,9 +37,11 @@ data class PlayerUiState(
   val initialPositionMs: Long = 0L,
   val tracks: List<SubtitleTrackEntity> = emptyList(),
   val activeTrackId: Long? = null,
+  val activeTrackLanguage: String = "en",
   val cues: List<TimedCue> = emptyList(),
   val prefs: SubtitleStylePrefs = SubtitleStylePrefs(),
-  val transcriptionState: TranscriptionState = TranscriptionState.Idle
+  val transcriptionState: TranscriptionState = TranscriptionState.Idle,
+  val translationState: TranslationState = TranslationState.Idle
 ) {
   val isTranscribingThisVideo: Boolean
     get() = when (transcriptionState) {
@@ -45,6 +49,17 @@ data class PlayerUiState(
       is TranscriptionState.Transcribing -> transcriptionState.videoUri == videoUri
       else -> false
     }
+
+  val isTranslatingThisVideo: Boolean
+    get() = when (translationState) {
+      is TranslationState.DownloadingModel -> translationState.videoUri == videoUri
+      is TranslationState.Translating -> translationState.videoUri == videoUri
+      else -> false
+    }
+
+  val firstTranslatableEnglishTrackId: Long?
+    get() = tracks.firstOrNull { it.id == activeTrackId && it.languageCode != "ar" }?.id
+      ?: tracks.firstOrNull { it.languageCode != "ar" }?.id
 }
 
 sealed interface PlayerEvent {
@@ -60,7 +75,8 @@ class PlayerViewModel(
   private val mediaRepo: MediaLibraryRepository,
   private val subtitleRepo: SubtitleRepository,
   private val prefsRepo: PreferencesRepository,
-  private val sttEngine: OfflineSttEngine
+  private val sttEngine: OfflineSttEngine,
+  private val subtitleTranslator: SubtitleTranslator
 ) : ViewModel() {
 
   private val _initialPositionMs = MutableStateFlow(0L)
@@ -79,7 +95,6 @@ class PlayerViewModel(
       }
       if (meta != null) {
         if (meta.title.isNotBlank()) _videoTitle.value = meta.title
-        // Resume if not within last 5 seconds of end
         val resumePos = if (meta.durationMs > 10_000L && meta.lastPositionMs > meta.durationMs - 5_000L) {
           0L
         } else {
@@ -97,25 +112,30 @@ class PlayerViewModel(
     if (trackId != null) subtitleRepo.observeCues(trackId) else flowOf(emptyList())
   }
 
+  private val statusFlow = combine(sttEngine.state, subtitleTranslator.state) { stt, tr -> stt to tr }
+
   val uiState: StateFlow<PlayerUiState> = combine(
     combine(_videoTitle, _initialPositionMs) { title, pos -> title to pos },
     combine(activeTrackIdFlow, subtitleRepo.observeTracksForVideo(videoUri)) { meta, tracks -> meta to tracks },
     activeCuesFlow,
     prefsRepo.prefsFlow,
-    sttEngine.state
-  ) { titlePos, metaTracks, cues, prefs, sttState ->
+    statusFlow
+  ) { titlePos, metaTracks, cues, prefs, statuses ->
     val (title, initPos) = titlePos
     val (meta, tracks) = metaTracks
-    val activeId = meta?.activeSubtitleTrackId?.takeIf { id -> tracks.any { it.id == id } }
+    val (sttState, trState) = statuses
+    val activeTrack = tracks.firstOrNull { it.id == meta?.activeSubtitleTrackId }
     PlayerUiState(
       videoUri = videoUri,
       videoTitle = title,
       initialPositionMs = initPos,
       tracks = tracks,
-      activeTrackId = activeId,
-      cues = if (activeId != null) cues else emptyList(),
+      activeTrackId = activeTrack?.id,
+      activeTrackLanguage = activeTrack?.languageCode ?: "en",
+      cues = if (activeTrack != null) cues else emptyList(),
       prefs = prefs,
-      transcriptionState = sttState
+      transcriptionState = sttState,
+      translationState = trState
     )
   }.stateIn(
     scope = viewModelScope,
@@ -139,6 +159,24 @@ class PlayerViewModel(
 
   fun dismissTranscriptionState() {
     sttEngine.clearTerminalState()
+  }
+
+  fun translateToArabic(sourceTrackId: Long? = uiState.value.firstTranslatableEnglishTrackId) {
+    if (sourceTrackId == null) {
+      viewModelScope.launch {
+        _events.emit(PlayerEvent.ShowToast("Generate or import English subtitles first."))
+      }
+      return
+    }
+    subtitleTranslator.translateTrackToArabic(videoUri, sourceTrackId)
+  }
+
+  fun cancelTranslation() {
+    subtitleTranslator.cancel()
+  }
+
+  fun dismissTranslationState() {
+    subtitleTranslator.clearTerminalState()
   }
 
   fun selectTrack(trackId: Long?) {
@@ -231,11 +269,20 @@ class PlayerViewModel(
     private val mediaRepo: MediaLibraryRepository,
     private val subtitleRepo: SubtitleRepository,
     private val prefsRepo: PreferencesRepository,
-    private val sttEngine: OfflineSttEngine
+    private val sttEngine: OfflineSttEngine,
+    private val subtitleTranslator: SubtitleTranslator
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return PlayerViewModel(videoUri, initialTitle, mediaRepo, subtitleRepo, prefsRepo, sttEngine) as T
+      return PlayerViewModel(
+        videoUri,
+        initialTitle,
+        mediaRepo,
+        subtitleRepo,
+        prefsRepo,
+        sttEngine,
+        subtitleTranslator
+      ) as T
     }
   }
 }

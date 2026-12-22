@@ -25,18 +25,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.SubtitlesOff
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -61,10 +66,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -72,7 +79,9 @@ import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
+import com.example.data.subtitle.TranslationState
 import com.example.ui.theme.CinemaError
+import com.example.ui.theme.CinemaSuccess
 import com.example.ui.theme.CyanMuted
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.HairlineBorder
@@ -93,6 +102,9 @@ fun SubtitleControlSheet(
   onDismiss: () -> Unit,
   onSelectTrack: (Long?) -> Unit,
   onGenerateEnglish: () -> Unit,
+  onTranslateToArabic: (Long?) -> Unit,
+  onCancelTranslation: () -> Unit,
+  onDismissTranslation: () -> Unit,
   onImportSrt: () -> Unit,
   onExportSrt: (Long) -> Unit,
   onShareSrt: (Long) -> Unit,
@@ -122,7 +134,7 @@ fun SubtitleControlSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(bottom = 24.dp)
+        .padding(bottom = 20.dp)
     ) {
       TabRow(
         selectedTabIndex = selectedTab,
@@ -161,6 +173,9 @@ fun SubtitleControlSheet(
             onGenerateEnglish()
             onDismiss()
           },
+          onTranslateToArabic = onTranslateToArabic,
+          onCancelTranslation = onCancelTranslation,
+          onDismissTranslation = onDismissTranslation,
           onImportSrt = onImportSrt,
           onExportSrt = onExportSrt,
           onShareSrt = onShareSrt,
@@ -169,6 +184,7 @@ fun SubtitleControlSheet(
 
         1 -> StyleAndSyncTabContent(
           prefs = uiState.prefs,
+          isRtl = uiState.activeTrackLanguage == "ar",
           onAdjustSync = onAdjustSync,
           onResetSync = onResetSync,
           onFontSizeChange = onFontSizeChange,
@@ -179,6 +195,7 @@ fun SubtitleControlSheet(
 
         2 -> TranscriptTabContent(
           cues = uiState.cues,
+          isRtl = uiState.activeTrackLanguage == "ar",
           currentPositionMs = currentPositionMs,
           syncOffsetMs = uiState.prefs.syncOffsetMs,
           onSeekToCue = { cueStartMs ->
@@ -196,6 +213,9 @@ private fun TracksTabContent(
   uiState: PlayerUiState,
   onSelectTrack: (Long?) -> Unit,
   onGenerateEnglish: () -> Unit,
+  onTranslateToArabic: (Long?) -> Unit,
+  onCancelTranslation: () -> Unit,
+  onDismissTranslation: () -> Unit,
   onImportSrt: () -> Unit,
   onExportSrt: (Long) -> Unit,
   onShareSrt: (Long) -> Unit,
@@ -204,23 +224,23 @@ private fun TracksTabContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(16.dp)
+      .padding(14.dp)
       .verticalScroll(rememberScrollState()),
-    verticalArrangement = Arrangement.spacedBy(10.dp)
+    verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
     Button(
       onClick = onGenerateEnglish,
-      shape = RoundedCornerShape(14.dp),
+      shape = RoundedCornerShape(12.dp),
       colors = ButtonDefaults.buttonColors(
         containerColor = ElectricCyan,
         contentColor = OnElectricCyan
       ),
       modifier = Modifier
         .fillMaxWidth()
-        .height(50.dp)
+        .height(48.dp)
         .testTag("sheet_generate_subtitles_button")
     ) {
-      Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+      Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(Modifier.width(8.dp))
       Text(
         text = if (uiState.tracks.isEmpty()) {
@@ -232,23 +252,68 @@ private fun TracksTabContent(
       )
     }
 
+    // Translate to Arabic action + live progress
+    val trState = uiState.translationState
+    val showTrCard = trState !is TranslationState.Idle && when (trState) {
+      is TranslationState.DownloadingModel -> trState.videoUri == uiState.videoUri
+      is TranslationState.Translating -> trState.videoUri == uiState.videoUri
+      is TranslationState.Completed -> trState.videoUri == uiState.videoUri
+      is TranslationState.Error -> trState.videoUri == uiState.videoUri
+      TranslationState.Idle -> false
+    }
+
+    if (showTrCard) {
+      TranslationProgressCard(
+        state = trState,
+        onCancel = onCancelTranslation,
+        onDismiss = onDismissTranslation
+      )
+    } else {
+      val englishTrackId = uiState.firstTranslatableEnglishTrackId
+      OutlinedButton(
+        onClick = { onTranslateToArabic(englishTrackId) },
+        enabled = englishTrackId != null,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+          1.dp,
+          if (englishTrackId != null) ElectricCyan.copy(alpha = 0.65f) else HairlineBorder
+        ),
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(48.dp)
+          .testTag("translate_to_arabic_button")
+      ) {
+        Icon(
+          Icons.Rounded.Translate,
+          contentDescription = null,
+          tint = if (englishTrackId != null) ElectricCyan else TextSecondary,
+          modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+          text = "Translate Subtitles to Arabic (العربية)",
+          color = if (englishTrackId != null) ElectricCyan else TextSecondary,
+          fontWeight = FontWeight.Medium
+        )
+      }
+    }
+
     OutlinedButton(
       onClick = onImportSrt,
-      shape = RoundedCornerShape(14.dp),
+      shape = RoundedCornerShape(12.dp),
       border = BorderStroke(1.dp, HairlineBorder),
       modifier = Modifier
         .fillMaxWidth()
         .height(48.dp)
         .testTag("import_srt_button")
     ) {
-      Icon(Icons.Rounded.FileOpen, contentDescription = null, tint = ElectricCyan)
+      Icon(Icons.Rounded.FileOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
       Spacer(Modifier.width(8.dp))
       Text(stringResource(R.string.action_import_srt), color = MaterialTheme.colorScheme.onSurface)
     }
 
-    Spacer(Modifier.height(4.dp))
+    Spacer(Modifier.height(2.dp))
 
-    // Off option
     TrackOptionRow(
       title = stringResource(R.string.label_subtitles_off),
       subtitle = "Hide subtitle overlay",
@@ -257,7 +322,8 @@ private fun TracksTabContent(
         Icon(
           Icons.Rounded.SubtitlesOff,
           contentDescription = null,
-          tint = if (uiState.activeTrackId == null) ElectricCyan else TextSecondary
+          tint = if (uiState.activeTrackId == null) ElectricCyan else TextSecondary,
+          modifier = Modifier.size(20.dp)
         )
       },
       onClick = { onSelectTrack(null) }
@@ -266,32 +332,36 @@ private fun TracksTabContent(
     uiState.tracks.forEach { track ->
       val selected = uiState.activeTrackId == track.id
       Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = if (selected) CyanMuted.copy(alpha = 0.45f) else SlateSurface,
         border = BorderStroke(1.dp, if (selected) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder),
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(14.dp))
+          .clip(RoundedCornerShape(12.dp))
           .clickable { onSelectTrack(track.id) }
       ) {
-        Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp)) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 2.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-              imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.AutoAwesome,
+              imageVector = when {
+                selected -> Icons.Rounded.Check
+                track.languageCode == "ar" -> Icons.Rounded.Translate
+                else -> Icons.Rounded.AutoAwesome
+              },
               contentDescription = null,
               tint = if (selected) ElectricCyan else TextSecondary,
-              modifier = Modifier.size(20.dp)
+              modifier = Modifier.size(18.dp)
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = track.label,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                 color = MaterialTheme.colorScheme.onSurface
               )
               Text(
                 text = "${track.cueCount} cues · ${track.languageCode.uppercase()}",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = TextSecondary
               )
             }
@@ -300,22 +370,141 @@ private fun TracksTabContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End
           ) {
+            if (track.languageCode != "ar") {
+              TextButton(onClick = { onTranslateToArabic(track.id) }) {
+                Icon(Icons.Rounded.Translate, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("AR", color = ElectricCyan, fontSize = 12.sp)
+              }
+            }
             TextButton(onClick = { onExportSrt(track.id) }) {
-              Icon(Icons.Rounded.SaveAlt, null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+              Icon(Icons.Rounded.SaveAlt, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Save .SRT", color = ElectricCyan)
+              Text("Save .SRT", color = ElectricCyan, fontSize = 12.sp)
             }
             TextButton(onClick = { onShareSrt(track.id) }) {
-              Icon(Icons.Rounded.IosShare, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
+              Icon(Icons.Rounded.IosShare, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(15.dp))
               Spacer(Modifier.width(4.dp))
-              Text("Share", color = MaterialTheme.colorScheme.onSurface)
+              Text("Share", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
             }
             IconButton(onClick = { onDeleteTrack(track.id) }) {
-              Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.action_delete_track), tint = CinemaError)
+              Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.action_delete_track), tint = CinemaError, modifier = Modifier.size(18.dp))
             }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun TranslationProgressCard(
+  state: TranslationState,
+  onCancel: () -> Unit,
+  onDismiss: () -> Unit
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = SlateElevated,
+    border = BorderStroke(
+      1.dp,
+      when (state) {
+        is TranslationState.Error -> CinemaError.copy(alpha = 0.65f)
+        is TranslationState.Completed -> CinemaSuccess.copy(alpha = 0.65f)
+        else -> ElectricCyan.copy(alpha = 0.55f)
+      }
+    ),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("translation_progress_card")
+  ) {
+    when (state) {
+      is TranslationState.DownloadingModel -> {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            color = ElectricCyan,
+            strokeWidth = 2.dp
+          )
+          Spacer(Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Preparing Arabic translator…", style = MaterialTheme.typography.labelLarge)
+            Text("One-time on-device model download (~30 MB)", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), color = TextSecondary)
+          }
+          IconButton(onClick = onCancel) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel), tint = TextSecondary)
+          }
+        }
+      }
+
+      is TranslationState.Translating -> {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Translate, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = "Translating to Arabic (${state.done}/${state.total})",
+              style = MaterialTheme.typography.labelLarge,
+              modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onCancel) {
+              Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel), tint = TextSecondary)
+            }
+          }
+          LinearProgressIndicator(
+            progress = { state.progress },
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(4.dp)
+              .clip(RoundedCornerShape(4.dp)),
+            color = ElectricCyan,
+            trackColor = Color.White.copy(alpha = 0.12f),
+            strokeCap = StrokeCap.Round
+          )
+        }
+      }
+
+      is TranslationState.Completed -> {
+        Row(
+          modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Icon(Icons.Rounded.Check, null, tint = CinemaSuccess, modifier = Modifier.size(20.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = "Arabic subtitles ready (${state.cueCount} cues)",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f)
+          )
+          IconButton(onClick = onDismiss) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.action_done), tint = TextSecondary)
+          }
+        }
+      }
+
+      is TranslationState.Error -> {
+        Row(
+          modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Icon(Icons.Rounded.ErrorOutline, null, tint = CinemaError, modifier = Modifier.size(20.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = state.message,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+            color = CinemaError,
+            modifier = Modifier.weight(1f)
+          )
+          IconButton(onClick = onDismiss) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.action_done), tint = TextSecondary)
+          }
+        }
+      }
+
+      TranslationState.Idle -> Unit
     }
   }
 }
@@ -329,26 +518,26 @@ private fun TrackOptionRow(
   onClick: () -> Unit
 ) {
   Surface(
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(12.dp),
     color = if (selected) CyanMuted.copy(alpha = 0.45f) else SlateSurface,
     border = BorderStroke(1.dp, if (selected) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder),
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
+      .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick)
   ) {
     Row(
-      modifier = Modifier.padding(14.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       leadingIcon()
-      Spacer(Modifier.width(12.dp))
+      Spacer(Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f)) {
-        Text(text = title, style = MaterialTheme.typography.titleMedium)
-        Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Text(text = title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+        Text(text = subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), color = TextSecondary)
       }
       if (selected) {
-        Icon(Icons.Rounded.Check, contentDescription = null, tint = ElectricCyan)
+        Icon(Icons.Rounded.Check, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
       }
     }
   }
@@ -357,6 +546,7 @@ private fun TrackOptionRow(
 @Composable
 private fun StyleAndSyncTabContent(
   prefs: SubtitleStylePrefs,
+  isRtl: Boolean,
   onAdjustSync: (Long) -> Unit,
   onResetSync: () -> Unit,
   onFontSizeChange: (Float) -> Unit,
@@ -367,34 +557,33 @@ private fun StyleAndSyncTabContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(16.dp)
+      .padding(14.dp)
       .verticalScroll(rememberScrollState()),
-    verticalArrangement = Arrangement.spacedBy(16.dp)
+    verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
-    // Live Preview box
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(82.dp)
-        .clip(RoundedCornerShape(14.dp))
+        .height(74.dp)
+        .clip(RoundedCornerShape(12.dp))
         .background(OledBlack)
-        .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp)),
+        .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp)),
       contentAlignment = Alignment.Center
     ) {
       StyledSubtitleText(
-        text = "The future belongs to offline clarity.",
-        prefs = prefs
+        text = if (isRtl) "الترجمة العربية جاهزة بدون تعقيد." else "The future belongs to offline clarity.",
+        prefs = prefs,
+        isRtl = isRtl
       )
     }
 
-    // Sync Offset controls
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Text(stringResource(R.string.label_sync_offset), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.label_sync_offset), style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
         Text(
           text = Formatters.formatSyncOffset(prefs.syncOffsetMs),
           style = MonoTimeStyle,
@@ -403,7 +592,7 @@ private fun StyleAndSyncTabContent(
       }
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
         SyncStepButton("−500", Modifier.weight(1f)) { onAdjustSync(-500L) }
         SyncStepButton("−100", Modifier.weight(1f)) { onAdjustSync(-100L) }
@@ -413,10 +602,9 @@ private fun StyleAndSyncTabContent(
       }
     }
 
-    // Font Size slider
     Column {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(stringResource(R.string.label_text_size), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.label_text_size), style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
         Text("${prefs.fontSizeSp.toInt()} sp", style = MonoTimeStyle, color = ElectricCyan)
       }
       Slider(
@@ -431,10 +619,9 @@ private fun StyleAndSyncTabContent(
       )
     }
 
-    // Color Presets
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(stringResource(R.string.label_color_preset), style = MaterialTheme.typography.titleMedium)
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text(stringResource(R.string.label_color_preset), style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SubtitleColorPreset.entries.forEach { preset ->
           val selected = prefs.colorPreset == preset
           FilterChip(
@@ -443,13 +630,13 @@ private fun StyleAndSyncTabContent(
             leadingIcon = {
               Box(
                 modifier = Modifier
-                  .size(14.dp)
+                  .size(12.dp)
                   .clip(CircleShape)
                   .background(Color(preset.argb))
                   .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
               )
             },
-            label = { Text(preset.label) },
+            label = { Text(preset.label, fontSize = 12.sp) },
             colors = FilterChipDefaults.filterChipColors(
               selectedContainerColor = CyanMuted,
               selectedLabelColor = ElectricCyan
@@ -459,16 +646,15 @@ private fun StyleAndSyncTabContent(
       }
     }
 
-    // Background Style
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(stringResource(R.string.label_background_style), style = MaterialTheme.typography.titleMedium)
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text(stringResource(R.string.label_background_style), style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SubtitleBackgroundStyle.entries.forEach { style ->
           val selected = prefs.backgroundStyle == style
           FilterChip(
             selected = selected,
             onClick = { onBackgroundStyleChange(style) },
-            label = { Text(style.label) },
+            label = { Text(style.label, fontSize = 12.sp) },
             colors = FilterChipDefaults.filterChipColors(
               selectedContainerColor = CyanMuted,
               selectedLabelColor = ElectricCyan
@@ -478,10 +664,9 @@ private fun StyleAndSyncTabContent(
       }
     }
 
-    // Bottom Margin
     Column {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(stringResource(R.string.label_bottom_margin), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.label_bottom_margin), style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
         Text("${prefs.bottomMarginDp.toInt()} dp", style = MonoTimeStyle, color = ElectricCyan)
       }
       Slider(
@@ -517,7 +702,7 @@ private fun SyncStepButton(
     Box(contentAlignment = Alignment.Center) {
       Text(
         text = label,
-        style = MonoTimeStyle,
+        style = MonoTimeStyle.copy(fontSize = 11.5.sp),
         color = if (highlighted) ElectricCyan else MaterialTheme.colorScheme.onSurface
       )
     }
@@ -527,6 +712,7 @@ private fun SyncStepButton(
 @Composable
 private fun TranscriptTabContent(
   cues: List<TimedCue>,
+  isRtl: Boolean,
   currentPositionMs: Long,
   syncOffsetMs: Long,
   onSeekToCue: (Long) -> Unit
@@ -535,13 +721,13 @@ private fun TranscriptTabContent(
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(220.dp)
+        .height(200.dp)
         .padding(24.dp),
       contentAlignment = Alignment.Center
     ) {
       Text(
-        text = "No active subtitle track.\nGenerate English subtitles or import an .SRT file to browse the transcript.",
-        style = MaterialTheme.typography.bodyLarge,
+        text = "No active subtitle track.\nGenerate English subtitles, translate to Arabic, or import an .SRT file to browse cues.",
+        style = MaterialTheme.typography.bodyMedium,
         color = TextSecondary,
         textAlign = TextAlign.Center
       )
@@ -563,35 +749,37 @@ private fun TranscriptTabContent(
     state = listState,
     modifier = Modifier
       .fillMaxWidth()
-      .heightIn(max = 380.dp)
-      .padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp)
+      .heightIn(max = 360.dp)
+      .padding(horizontal = 14.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(5.dp)
   ) {
     items(cues, key = { it.index }) { cue ->
       val isCurrent = cue.index == activeIndex
       Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (isCurrent) CyanMuted.copy(alpha = 0.55f) else SlateSurface,
         border = BorderStroke(1.dp, if (isCurrent) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder),
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(12.dp))
+          .clip(RoundedCornerShape(10.dp))
           .clickable { onSeekToCue(cue.startMs) }
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
           verticalAlignment = Alignment.Top
         ) {
           Text(
             text = Formatters.formatDuration((cue.startMs + syncOffsetMs).coerceAtLeast(0L)),
-            style = MonoTimeStyle,
+            style = MonoTimeStyle.copy(fontSize = 11.sp),
             color = ElectricCyan,
-            modifier = Modifier.width(56.dp)
+            modifier = Modifier.width(52.dp)
           )
           Spacer(Modifier.width(8.dp))
           Text(
             text = cue.text.replace('\n', ' '),
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(
+              textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr
+            ),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
           )
@@ -617,19 +805,19 @@ fun PlaybackSpeedSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 20.dp, vertical = 8.dp)
-        .padding(bottom = 28.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp)
+        .padding(horizontal = 18.dp, vertical = 6.dp)
+        .padding(bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Text(stringResource(R.string.label_playback_speed), style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.label_playback_speed), style = MaterialTheme.typography.titleMedium)
         Text(
           text = Formatters.formatSpeed(currentSpeed),
-          style = MonoTimeStyle.copy(fontSize = 16.sp),
+          style = MonoTimeStyle.copy(fontSize = 15.sp),
           color = ElectricCyan
         )
       }
@@ -645,7 +833,7 @@ fun PlaybackSpeedSheet(
       )
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
       ) {
         presets.forEach { speed ->
           val selected = kotlin.math.abs(currentSpeed - speed) < 0.02f
@@ -662,7 +850,7 @@ fun PlaybackSpeedSheet(
             Box(contentAlignment = Alignment.Center) {
               Text(
                 text = Formatters.formatSpeed(speed).removeSuffix("×"),
-                style = MonoTimeStyle,
+                style = MonoTimeStyle.copy(fontSize = 11.5.sp),
                 color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface
               )
             }
@@ -677,6 +865,7 @@ fun PlaybackSpeedSheet(
 fun StyledSubtitleText(
   text: String,
   prefs: SubtitleStylePrefs,
+  isRtl: Boolean = false,
   modifier: Modifier = Modifier
 ) {
   val textColor = Color(prefs.colorPreset.argb)
@@ -703,7 +892,10 @@ fun StyledSubtitleText(
       lineHeight = (prefs.fontSizeSp * 1.28f).sp,
       fontWeight = FontWeight.Medium,
       textAlign = TextAlign.Center,
-      style = MaterialTheme.typography.bodyLarge.copy(shadow = shadow)
+      style = MaterialTheme.typography.bodyLarge.copy(
+        shadow = shadow,
+        textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr
+      )
     )
   }
 }

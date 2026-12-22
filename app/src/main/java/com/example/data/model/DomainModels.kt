@@ -16,10 +16,19 @@ enum class AspectRatioMode(val label: String) {
 }
 
 enum class SortOrder(val label: String) {
-  NAME("Name"),
-  DATE("Recent"),
+  TITLE("Title"),
+  DATE("Date"),
   DURATION("Duration"),
-  SIZE("Size")
+  SIZE("Size"),
+  TYPE("Type"),
+  PATH("Path")
+}
+
+enum class SortDirection(val label: String) {
+  ASC("Asc"),
+  DESC("Desc");
+
+  fun toggle(): SortDirection = if (this == ASC) DESC else ASC
 }
 
 enum class ViewMode {
@@ -48,7 +57,8 @@ data class SubtitleStylePrefs(
   val bottomMarginDp: Float = 44f,
   val syncOffsetMs: Long = 0L,
   val defaultPlaybackSpeed: Float = 1.0f,
-  val sortOrder: SortOrder = SortOrder.NAME,
+  val sortOrder: SortOrder = SortOrder.DATE,
+  val sortDirection: SortDirection = SortDirection.DESC,
   val viewMode: ViewMode = ViewMode.LIST
 )
 
@@ -80,6 +90,8 @@ data class FolderBrowserItem(
   val uri: String,
   val name: String,
   val isRootLink: Boolean,
+  val isMediaStoreBucket: Boolean = false,
+  val displayPath: String = "",
   val videoCount: Int,
   val subfolderCount: Int,
   val totalSizeBytes: Long,
@@ -95,6 +107,7 @@ data class VideoBrowserItem(
   val rootTreeUri: String?,
   val title: String,
   val extension: String,
+  val displayPath: String = "",
   val durationMs: Long,
   val sizeBytes: Long,
   val width: Int,
@@ -147,6 +160,11 @@ data class TimedCue(
 
 data class FolderContents(
   val subfolders: List<FolderBrowserItem>,
+  val videos: List<VideoBrowserItem>
+)
+
+data class DeviceScanResult(
+  val folders: List<FolderBrowserItem>,
   val videos: List<VideoBrowserItem>
 )
 
