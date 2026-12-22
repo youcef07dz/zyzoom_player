@@ -64,11 +64,14 @@ class SubFrameApp : Application() {
 
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    if (level >= TRIM_MEMORY_UI_HIDDEN) {
-      thumbnailLoader.clearMemoryCache()
-    }
-    if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
-      offlineSttEngine.evictCachedModelIfIdle()
+    when {
+      level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL -> {
+        thumbnailLoader.clearMemoryCache()
+        offlineSttEngine.evictCachedModelIfIdle()
+      }
+      level >= TRIM_MEMORY_UI_HIDDEN -> {
+        thumbnailLoader.trimMemoryCache(0.5f)
+      }
     }
   }
 

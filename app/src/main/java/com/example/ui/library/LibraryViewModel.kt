@@ -6,14 +6,18 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.media.ThumbnailCacheStats
+import com.example.data.media.ThumbnailLoader
 import com.example.data.model.FolderBrowserItem
 import com.example.data.model.LibraryDisplayMode
 import com.example.data.model.SortDirection
 import com.example.data.model.SortOrder
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.SubtitleTrackOverview
+import com.example.data.model.TranscriptionMode
 import com.example.data.model.TranscriptionState
 import com.example.data.model.VideoBrowserItem
+import com.example.data.model.VideoDecoderMode
 import com.example.data.model.ViewMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
@@ -136,8 +140,15 @@ class LibraryViewModel(
   private val prefsRepo: PreferencesRepository,
   private val sttEngine: OfflineSttEngine,
   private val modelManager: VoskModelManager,
-  private val translationModelManager: TranslationModelManager
+  private val translationModelManager: TranslationModelManager,
+  private val thumbnailLoader: ThumbnailLoader
 ) : ViewModel() {
+
+  private val _thumbnailCacheStats = MutableStateFlow(ThumbnailCacheStats())
+  val thumbnailCacheStats: StateFlow<ThumbnailCacheStats> = _thumbnailCacheStats
+
+  private val _isClearingThumbnailCache = MutableStateFlow(false)
+  val isClearingThumbnailCache: StateFlow<Boolean> = _isClearingThumbnailCache
 
   private val _activeTab = MutableStateFlow(LibraryTab.LIBRARY)
   private val _breadcrumb = MutableStateFlow<List<FolderNavNode>>(emptyList())
@@ -722,6 +733,37 @@ class LibraryViewModel(
     sttEngine.clearTerminalState()
   }
 
+  fun updateVideoDecoderMode(mode: VideoDecoderMode) {
+    viewModelScope.launch {
+      prefsRepo.updateVideoDecoderMode(mode)
+    }
+  }
+
+  fun updateTranscriptionMode(mode: TranscriptionMode) {
+    viewModelScope.launch {
+      prefsRepo.updateTranscriptionMode(mode)
+    }
+  }
+
+  fun refreshThumbnailCacheStats() {
+    viewModelScope.launch {
+      _thumbnailCacheStats.value = thumbnailLoader.getCacheStats()
+    }
+  }
+
+  fun clearThumbnailCache() {
+    if (_isClearingThumbnailCache.value) return
+    _isClearingThumbnailCache.value = true
+    viewModelScope.launch {
+      try {
+        _thumbnailCacheStats.value = thumbnailLoader.clearAllCaches()
+        _events.emit(LibraryEvent.ShowToast("Thumbnail cache cleared"))
+      } finally {
+        _isClearingThumbnailCache.value = false
+      }
+    }
+  }
+
   fun requestExportSrt(trackId: Long) {
     viewModelScope.launch {
       val offset = uiState.value.prefs.syncOffsetMs
@@ -828,7 +870,8 @@ class LibraryViewModel(
     private val prefsRepo: PreferencesRepository,
     private val sttEngine: OfflineSttEngine,
     private val modelManager: VoskModelManager,
-    private val translationModelManager: TranslationModelManager
+    private val translationModelManager: TranslationModelManager,
+    private val thumbnailLoader: ThumbnailLoader
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -838,7 +881,8 @@ class LibraryViewModel(
         prefsRepo,
         sttEngine,
         modelManager,
-        translationModelManager
+        translationModelManager,
+        thumbnailLoader
       ) as T
     }
   }

@@ -12,6 +12,7 @@ import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
 import com.example.data.model.TranscriptionMode
 import com.example.data.model.TranscriptionState
+import com.example.data.model.VideoDecoderMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.SubtitleRepository
@@ -198,6 +199,12 @@ class PlayerViewModel(
   fun updateTranscriptionMode(mode: TranscriptionMode) {
     viewModelScope.launch {
       prefsRepo.updateTranscriptionMode(mode)
+    }
+  }
+
+  fun updateVideoDecoderMode(mode: VideoDecoderMode) {
+    viewModelScope.launch {
+      prefsRepo.updateVideoDecoderMode(mode)
     }
   }
 

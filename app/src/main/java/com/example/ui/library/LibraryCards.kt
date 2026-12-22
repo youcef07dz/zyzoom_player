@@ -248,6 +248,7 @@ fun VideoListRowCard(
         VideoThumbnail(
           videoUri = video.uri,
           thumbnailLoader = thumbnailLoader,
+          lastModifiedMs = video.lastModifiedMs,
           modifier = Modifier.fillMaxSize()
         )
         if (video.durationMs > 0) {
@@ -415,6 +416,7 @@ fun VideoGridCard(
         VideoThumbnail(
           videoUri = video.uri,
           thumbnailLoader = thumbnailLoader,
+          lastModifiedMs = video.lastModifiedMs,
           modifier = Modifier.fillMaxSize()
         )
         if (video.hasSubtitles) {
@@ -521,6 +523,7 @@ fun ContinueWatchingCard(
         VideoThumbnail(
           videoUri = video.uri,
           thumbnailLoader = thumbnailLoader,
+          lastModifiedMs = video.lastModifiedMs,
           modifier = Modifier.fillMaxSize()
         )
         Box(

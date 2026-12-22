@@ -2,6 +2,7 @@ package com.example.ui.player
 
 import androidx.compose.runtime.Immutable
 import com.example.data.model.AspectRatioMode
+import com.example.data.model.VideoDecoderMode
 import com.example.util.Formatters
 import kotlin.math.roundToInt
 
@@ -98,6 +99,10 @@ sealed interface GestureHudState {
     val label: String get() = "Aspect: ${mode.label}"
   }
 
+  data class Decoder(val mode: VideoDecoderMode, val eventSeq: Long) : GestureHudState {
+    val label: String get() = "Decoder: ${mode.label}"
+  }
+
   val isDragging: Boolean get() = false
 
   val shouldAutoDismiss: Boolean
@@ -107,7 +112,7 @@ sealed interface GestureHudState {
     is Brightness -> copy(isDragging = false)
     is Volume -> copy(isDragging = false)
     is Seek -> copy(isDragging = false)
-    Hidden, is Skip, is AspectRatio -> this
+    Hidden, is Skip, is AspectRatio, is Decoder -> this
   }
 }
 

@@ -31,6 +31,7 @@ import com.example.ui.library.LanguagesSheetTab
 import com.example.ui.library.LibraryEvent
 import com.example.ui.library.LibraryScreen
 import com.example.ui.library.LibraryViewModel
+import com.example.ui.library.SettingsSheet
 import com.example.ui.player.PlayerEvent
 import com.example.ui.player.PlayerScreen
 import com.example.ui.player.PlayerViewModel
@@ -44,6 +45,7 @@ private sealed interface AppRoute {
 private sealed interface RootOverlay {
   data object None : RootOverlay
   data class Languages(val tab: LanguagesSheetTab) : RootOverlay
+  data object Settings : RootOverlay
 }
 
 class MainActivity : ComponentActivity() {
@@ -94,7 +96,8 @@ private fun SubFrameRoot(
       prefsRepo = app.preferencesRepository,
       sttEngine = app.offlineSttEngine,
       modelManager = app.voskModelManager,
-      translationModelManager = app.translationModelManager
+      translationModelManager = app.translationModelManager,
+      thumbnailLoader = app.thumbnailLoader
     )
   )
 
@@ -150,6 +153,8 @@ private fun SubFrameRoot(
   }
 
   val libraryUiState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+  val thumbnailCacheStats by libraryViewModel.thumbnailCacheStats.collectAsStateWithLifecycle()
+  val isClearingThumbnailCache by libraryViewModel.isClearingThumbnailCache.collectAsStateWithLifecycle()
 
   AnimatedContent(
     targetState = route,
@@ -225,7 +230,8 @@ private fun SubFrameRoot(
           onBackgroundStyleChange = playerViewModel::updateBackgroundStyle,
           onBottomMarginChange = playerViewModel::updateBottomMargin,
           onPlaybackSpeedChange = playerViewModel::updatePlaybackSpeed,
-          onTranscriptionModeChange = playerViewModel::updateTranscriptionMode
+          onTranscriptionModeChange = playerViewModel::updateTranscriptionMode,
+          onVideoDecoderModeChange = playerViewModel::updateVideoDecoderMode
         )
       }
 
@@ -260,7 +266,8 @@ private fun SubFrameRoot(
           onExportSrt = libraryViewModel::requestExportSrt,
           onShareSrt = libraryViewModel::shareTrackSrt,
           onDeleteTrack = libraryViewModel::deleteSubtitleTrack,
-          onOpenLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.SPEECH) }
+          onOpenLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.SPEECH) },
+          onOpenSettings = { overlay = RootOverlay.Settings }
         )
       }
     }
@@ -292,6 +299,19 @@ private fun SubFrameRoot(
         onDownloadTranslateLanguage = libraryViewModel::downloadTranslateLanguage,
         onCancelTranslateDownload = libraryViewModel::cancelTranslateDownload,
         onDeleteTranslateLanguage = libraryViewModel::deleteTranslateLanguage,
+        onDismiss = { overlay = RootOverlay.None }
+      )
+    }
+    RootOverlay.Settings -> {
+      SettingsSheet(
+        prefs = libraryUiState.prefs,
+        thumbnailCacheStats = thumbnailCacheStats,
+        isClearingThumbnailCache = isClearingThumbnailCache,
+        onRefreshCacheStats = libraryViewModel::refreshThumbnailCacheStats,
+        onClearThumbnailCache = libraryViewModel::clearThumbnailCache,
+        onVideoDecoderModeChange = libraryViewModel::updateVideoDecoderMode,
+        onTranscriptionModeChange = libraryViewModel::updateTranscriptionMode,
+        onOpenLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.SPEECH) },
         onDismiss = { overlay = RootOverlay.None }
       )
     }

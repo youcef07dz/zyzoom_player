@@ -59,6 +59,17 @@ enum class TranscriptionMode(val label: String, val hint: String) {
   ACCURATE("Accurate", "Cleaner audio & timing")
 }
 
+enum class VideoDecoderMode(val label: String, val shortLabel: String, val hint: String) {
+  AUTO("Auto", "AUTO", "HW first, SW fallback"),
+  HW("Hardware", "HW", "Fastest & lowest battery"),
+  SW("Software", "SW", "Wide compatibility");
+
+  fun next(): VideoDecoderMode {
+    val all = entries
+    return all[(ordinal + 1) % all.size]
+  }
+}
+
 @Immutable
 data class SubtitleStylePrefs(
   val fontSizeSp: Float = 19f,
@@ -73,7 +84,8 @@ data class SubtitleStylePrefs(
   val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.FOLDERS,
   val selectedSttLanguageCode: String = "en",
   val selectedTranslateLanguageCode: String = "ar",
-  val transcriptionMode: TranscriptionMode = TranscriptionMode.ACCURATE
+  val transcriptionMode: TranscriptionMode = TranscriptionMode.ACCURATE,
+  val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.AUTO
 )
 
 sealed interface TranscriptionState {

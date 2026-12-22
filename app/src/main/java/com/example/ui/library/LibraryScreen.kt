@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
@@ -160,7 +161,8 @@ fun LibraryScreen(
   onExportSrt: (Long) -> Unit,
   onShareSrt: (Long) -> Unit,
   onDeleteTrack: (Long, String) -> Unit,
-  onOpenLanguages: () -> Unit
+  onOpenLanguages: () -> Unit,
+  onOpenSettings: () -> Unit
 ) {
   val folderDetail = uiState.navigationMode as? LibraryNavigationMode.FolderDetail
   val isInsideFolder = uiState.activeTab == LibraryTab.LIBRARY && folderDetail != null
@@ -297,17 +299,6 @@ fun LibraryScreen(
               },
               actions = {
                 IconButton(
-                  onClick = onOpenLanguages,
-                  modifier = Modifier.testTag("open_languages_button")
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Language,
-                    contentDescription = stringResource(R.string.title_offline_languages),
-                    tint = ElectricCyan,
-                    modifier = Modifier.size(20.dp)
-                  )
-                }
-                IconButton(
                   onClick = onToggleSearch,
                   modifier = Modifier.testTag("search_toggle_button")
                 ) {
@@ -387,6 +378,17 @@ fun LibraryScreen(
                       modifier = Modifier.size(20.dp)
                     )
                   }
+                }
+                IconButton(
+                  onClick = onOpenSettings,
+                  modifier = Modifier.testTag("open_settings_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                  )
                 }
               }
             )

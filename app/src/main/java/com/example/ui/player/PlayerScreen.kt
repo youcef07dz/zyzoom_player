@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -59,6 +60,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +84,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,10 +98,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -105,8 +111,10 @@ import com.example.data.model.AspectRatioMode
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
 import com.example.data.model.TranscriptionMode
+import com.example.data.model.VideoDecoderMode
 import com.example.data.subtitle.SttLanguageCatalog
 import com.example.ui.components.TranscriptionStatusBanner
+import com.example.ui.theme.CyanMuted
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.MonoTimeStyle
@@ -152,7 +160,8 @@ fun PlayerScreen(
   onBackgroundStyleChange: (com.example.data.model.SubtitleBackgroundStyle) -> Unit,
   onBottomMarginChange: (Float) -> Unit,
   onPlaybackSpeedChange: (Float) -> Unit,
-  onTranscriptionModeChange: (TranscriptionMode) -> Unit
+  onTranscriptionModeChange: (TranscriptionMode) -> Unit,
+  onVideoDecoderModeChange: (VideoDecoderMode) -> Unit
 ) {
   val context = LocalContext.current
   val view = LocalView.current
@@ -181,11 +190,24 @@ fun PlayerScreen(
   val latestChromeState by rememberUpdatedState(chromeState)
   val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
   val latestOnBack by rememberUpdatedState(onBack)
+  val latestOnVideoDecoderModeChange by rememberUpdatedState(onVideoDecoderModeChange)
+  val latestDecoderMode by rememberUpdatedState(uiState.prefs.videoDecoderMode)
 
-  val exoPlayer = remember(uiState.videoUri) {
-    ExoPlayer.Builder(context).build().apply {
+  var activeDecoderChip by remember { mutableStateOf("") }
+  var pendingSwitchPositionMs by remember(uiState.videoUri) { mutableLongStateOf(-1L) }
+  var pendingSwitchPlayWhenReady by remember(uiState.videoUri) { mutableStateOf(true) }
+
+  val exoPlayer = remember(uiState.videoUri, uiState.prefs.videoDecoderMode) {
+    val resumePos = pendingSwitchPositionMs
+    val resumePlay = pendingSwitchPlayWhenReady
+    pendingSwitchPositionMs = -1L
+    ExoPlayer.Builder(context, buildDecoderRenderersFactory(context, uiState.prefs.videoDecoderMode)).build().apply {
       setMediaItem(MediaItem.fromUri(Uri.parse(uiState.videoUri)))
-      playWhenReady = true
+      if (resumePos >= 0L) {
+        seekTo(resumePos)
+        positionState.longValue = resumePos
+      }
+      playWhenReady = resumePlay
       prepare()
     }
   }
@@ -261,6 +283,7 @@ fun PlayerScreen(
   }
 
   DisposableEffect(exoPlayer) {
+    activeDecoderChip = ""
     val listener = object : Player.Listener {
       override fun onIsPlayingChanged(playing: Boolean) {
         playbackPhase = resolvePlaybackPhase(exoPlayer)
@@ -271,14 +294,60 @@ fun PlayerScreen(
         val dur = exoPlayer.duration
         if (dur > 0) durationState.longValue = dur
       }
+
+      override fun onPlayerError(error: PlaybackException) {
+        val isDecoderError = when (error.errorCode) {
+          PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+          PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+          PlaybackException.ERROR_CODE_DECODING_FAILED,
+          PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+          PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> true
+          else -> false
+        }
+        if (isDecoderError) {
+          when (latestDecoderMode) {
+            VideoDecoderMode.HW -> {
+              val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+              if (resumePos > 0L) pendingSwitchPositionMs = resumePos
+              pendingSwitchPlayWhenReady = exoPlayer.playWhenReady
+              latestOnVideoDecoderModeChange(VideoDecoderMode.AUTO)
+              Toast.makeText(
+                context,
+                "Hardware decoder unavailable — switched to Auto",
+                Toast.LENGTH_SHORT
+              ).show()
+            }
+            VideoDecoderMode.AUTO -> {
+              Toast.makeText(
+                context,
+                "Try switching decoder to SW in the top bar",
+                Toast.LENGTH_SHORT
+              ).show()
+            }
+            VideoDecoderMode.SW -> Unit
+          }
+        }
+      }
+    }
+    val analyticsListener = object : AnalyticsListener {
+      override fun onVideoDecoderInitialized(
+        eventTime: AnalyticsListener.EventTime,
+        decoderName: String,
+        initializedTimestampMs: Long,
+        initializationDurationMs: Long
+      ) {
+        activeDecoderChip = shortCodecLabel(decoderName)
+      }
     }
     exoPlayer.addListener(listener)
+    exoPlayer.addAnalyticsListener(analyticsListener)
     playbackPhase = resolvePlaybackPhase(exoPlayer)
     onDispose {
       latestOnSaveProgress(
         exoPlayer.currentPosition.coerceAtLeast(0L),
         exoPlayer.duration.coerceAtLeast(0L)
       )
+      exoPlayer.removeAnalyticsListener(analyticsListener)
       exoPlayer.removeListener(listener)
       exoPlayer.release()
     }
@@ -324,6 +393,7 @@ fun PlayerScreen(
   val hudDismissKey = when (val state = hudState) {
     is GestureHudState.Skip -> state.eventSeq
     is GestureHudState.AspectRatio -> state.eventSeq
+    is GestureHudState.Decoder -> state.eventSeq
     else -> state.shouldAutoDismiss
   }
   LaunchedEffect(hudState.shouldAutoDismiss, hudDismissKey) {
@@ -646,6 +716,57 @@ fun PlayerScreen(
                   color = Color.White.copy(alpha = 0.7f)
                 )
               }
+              if (uiState.prefs.videoDecoderMode == VideoDecoderMode.AUTO && activeDecoderChip.isNotBlank()) {
+                Text(
+                  text = activeDecoderChip,
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                  color = Color.White.copy(alpha = 0.7f)
+                )
+              }
+            }
+          }
+          val currentDecoderMode = uiState.prefs.videoDecoderMode
+          val isManualDecoder = currentDecoderMode != VideoDecoderMode.AUTO
+          Box(
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .padding(horizontal = 2.dp),
+            contentAlignment = Alignment.Center
+          ) {
+            Surface(
+              shape = RoundedCornerShape(7.dp),
+              color = if (isManualDecoder) CyanMuted else SlateElevated.copy(alpha = 0.72f),
+              border = BorderStroke(
+                width = 0.75.dp,
+                color = if (isManualDecoder) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder
+              ),
+              onClick = {
+                interactionTick++
+                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                if (resumePos > 0L) pendingSwitchPositionMs = resumePos
+                pendingSwitchPlayWhenReady = exoPlayer.playWhenReady
+                val nextMode = currentDecoderMode.next()
+                onVideoDecoderModeChange(nextMode)
+                hudEventSeq++
+                hudState = GestureHudState.Decoder(mode = nextMode, eventSeq = hudEventSeq)
+              },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .semantics {
+                  contentDescription = "Video decoder: ${currentDecoderMode.label}"
+                }
+                .testTag("player_decoder_button")
+            ) {
+              Text(
+                text = currentDecoderMode.shortLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.4.sp
+                ),
+                color = if (isManualDecoder) ElectricCyan else Color.White,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+              )
             }
           }
           IconButton(
@@ -1075,6 +1196,15 @@ private fun GestureHudOverlay(
         }
 
         is GestureHudState.AspectRatio -> {
+          Text(
+            text = state.label,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+            color = ElectricCyan,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+          )
+        }
+
+        is GestureHudState.Decoder -> {
           Text(
             text = state.label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),

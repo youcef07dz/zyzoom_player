@@ -15,6 +15,7 @@ import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TranscriptionMode
+import com.example.data.model.VideoDecoderMode
 import com.example.data.model.ViewMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -36,6 +37,7 @@ class PreferencesRepository(private val context: Context) {
     val SELECTED_STT_LANGUAGE_CODE = stringPreferencesKey("selected_stt_language_code")
     val SELECTED_TRANSLATE_LANGUAGE_CODE = stringPreferencesKey("selected_translate_language_code")
     val TRANSCRIPTION_MODE = stringPreferencesKey("transcription_mode")
+    val VIDEO_DECODER_MODE = stringPreferencesKey("video_decoder_mode")
   }
 
   val prefsFlow: Flow<SubtitleStylePrefs> = context.subFrameDataStore.data.map { prefs ->
@@ -63,7 +65,10 @@ class PreferencesRepository(private val context: Context) {
       selectedTranslateLanguageCode = prefs[Keys.SELECTED_TRANSLATE_LANGUAGE_CODE] ?: "ar",
       transcriptionMode = prefs[Keys.TRANSCRIPTION_MODE]
         ?.let { runCatching { TranscriptionMode.valueOf(it) }.getOrNull() }
-        ?: TranscriptionMode.ACCURATE
+        ?: TranscriptionMode.ACCURATE,
+      videoDecoderMode = prefs[Keys.VIDEO_DECODER_MODE]
+        ?.let { runCatching { VideoDecoderMode.valueOf(it) }.getOrNull() }
+        ?: VideoDecoderMode.AUTO
     )
   }
 
@@ -117,5 +122,9 @@ class PreferencesRepository(private val context: Context) {
 
   suspend fun updateTranscriptionMode(mode: TranscriptionMode) {
     context.subFrameDataStore.edit { it[Keys.TRANSCRIPTION_MODE] = mode.name }
+  }
+
+  suspend fun updateVideoDecoderMode(mode: VideoDecoderMode) {
+    context.subFrameDataStore.edit { it[Keys.VIDEO_DECODER_MODE] = mode.name }
   }
 }

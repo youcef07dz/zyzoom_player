@@ -71,14 +71,15 @@ import com.example.ui.theme.TextSecondary
 fun VideoThumbnail(
   videoUri: String?,
   thumbnailLoader: ThumbnailLoader,
+  lastModifiedMs: Long = 0L,
   modifier: Modifier = Modifier
 ) {
-  var bitmap by remember(videoUri) {
-    mutableStateOf(thumbnailLoader.getCachedThumbnail(videoUri))
+  var bitmap by remember(videoUri, lastModifiedMs) {
+    mutableStateOf(thumbnailLoader.getCachedThumbnail(videoUri, lastModifiedMs))
   }
-  LaunchedEffect(videoUri) {
+  LaunchedEffect(videoUri, lastModifiedMs) {
     if (bitmap == null && !videoUri.isNullOrBlank()) {
-      bitmap = thumbnailLoader.loadThumbnail(videoUri)
+      bitmap = thumbnailLoader.loadThumbnail(videoUri, lastModifiedMs)
     }
   }
 
@@ -93,8 +94,9 @@ fun VideoThumbnail(
   ) {
     val currentBitmap = bitmap
     if (currentBitmap != null && !currentBitmap.isRecycled) {
+      val imageBitmap = remember(currentBitmap) { currentBitmap.asImageBitmap() }
       Image(
-        bitmap = currentBitmap.asImageBitmap(),
+        bitmap = imageBitmap,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize()
