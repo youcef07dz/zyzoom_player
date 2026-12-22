@@ -1,4 +1,4 @@
-name: Build ARM64 APK & Release
+name: Build Split APKs & Release
 
 on:
   push:
@@ -18,8 +18,8 @@ permissions:
   contents: write
 
 jobs:
-  build-arm64-apk:
-    name: Build arm64-v8a APK & Publish Release
+  build-split-apks:
+    name: Build Split APKs & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -75,7 +75,7 @@ jobs:
             echo "KEYSTORE_PATH=${{ github.workspace }}/my-upload-key.jks" >> "$GITHUB_ENV"
             echo "build_mode=release" >> "$GITHUB_OUTPUT"
             echo "gradle_task=:app:assembleRelease" >> "$GITHUB_OUTPUT"
-            echo "apk_glob=app/build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_dir=app/build/outputs/apk/release" >> "$GITHUB_OUTPUT"
           else
             if [ -f "debug.keystore.base64" ]; then
               base64 --decode debug.keystore.base64 > debug.keystore
@@ -92,19 +92,20 @@ jobs:
             fi
             echo "build_mode=debug" >> "$GITHUB_OUTPUT"
             echo "gradle_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
-            echo "apk_glob=app/build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_dir=app/build/outputs/apk/debug" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build SubFrame ARMv8 (arm64-v8a) APK
+      - name: Build SubFrame separate ABI APKs (arm64-v8a, armeabi-v7a, x86_64, universal)
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ${{ steps.gradle_cmd.outputs.cmd }} ${{ steps.signing.outputs.gradle_task }} -PtargetAbi=arm64-v8a --no-daemon --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} ${{ steps.signing.outputs.gradle_task }} -PsplitApks=true --no-daemon --stacktrace
 
-      - name: Resolve release tag and stage APK
+      - name: Resolve release tag and stage APKs
         id: release_meta
         run: |
-          mkdir -p dist
+          set -euo pipefail
+          rm -rf dist && mkdir -p dist
           if [ -n "${{ github.event.inputs.release_tag }}" ]; then
             TAG="${{ github.event.inputs.release_tag }}"
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
@@ -112,33 +113,43 @@ jobs:
           else
             TAG="v1.0.0-build.${{ github.run_number }}"
           fi
-          SRC_APK=$(ls ${{ steps.signing.outputs.apk_glob }} | head -n 1)
-          OUT_NAME="SubFrame-${TAG}-arm64-v8a.apk"
-          cp "$SRC_APK" "dist/$OUT_NAME"
+          MODE="${{ steps.signing.outputs.build_mode }}"
+          APK_DIR="${{ steps.signing.outputs.apk_dir }}"
+          for ABI in arm64-v8a armeabi-v7a x86_64 universal; do
+            SRC_APK="${APK_DIR}/app-${ABI}-${MODE}.apk"
+            if [ -f "$SRC_APK" ]; then
+              cp "$SRC_APK" "dist/SubFrame-${TAG}-${ABI}.apk"
+            else
+              echo "Warning: expected $SRC_APK not found"
+            fi
+          done
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
-          echo "apk_path=dist/$OUT_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh "dist/$OUT_NAME"
+          ls -lh dist/
 
-      - name: Upload APK as workflow artifact
+      - name: Upload separate APKs as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.release_meta.outputs.apk_name }}
-          path: ${{ steps.release_meta.outputs.apk_path }}
+          name: SubFrame-${{ steps.release_meta.outputs.tag }}-split-apks
+          path: dist/*.apk
           retention-days: 30
 
-      - name: Publish GitHub Release with downloadable APK
+      - name: Publish GitHub Release with separate downloadable APKs
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: "SubFrame ${{ steps.release_meta.outputs.tag }} (ARMv8 / arm64-v8a)"
+          name: "SubFrame ${{ steps.release_meta.outputs.tag }} (Split APKs)"
           make_latest: "true"
-          files: ${{ steps.release_meta.outputs.apk_path }}
+          files: dist/*.apk
           body: |
             ## SubFrame — Offline Video Player & Subtitle Generator
 
-            Download **`${{ steps.release_meta.outputs.apk_name }}`** below and install it on any 64-bit ARMv8 (`arm64-v8a`) Android device (Android 7.0+).
+            Download the APK that matches your device architecture (Android 7.0+):
+
+            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-arm64-v8a.apk`** — Modern 64-bit phones/tablets (**recommended**)
+            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-armeabi-v7a.apk`** — Older 32-bit ARM devices
+            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-x86_64.apk`** — x86_64 emulators / Chromebooks
+            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-universal.apk`** — All architectures combined (largest file)
 
             - **Build mode**: `${{ steps.signing.outputs.build_mode }}`
-            - **ABI**: `arm64-v8a` (ARMv8 64-bit)
-            - **Bundled STT model**: Vosk small English (`vosk-model-small-en-us-0.15`, works 100% offline)
+            - **Offline STT**: Bundled English Vosk + manual multi-language downloads saved to `Download/SubFrame/<lang>`
+            - **Offline Translation**: Manual on-device ML Kit language packs

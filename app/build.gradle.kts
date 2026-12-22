@@ -1,3 +1,4 @@
+import com.android.build.api.variant.FilterConfiguration
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
 plugins {
@@ -22,9 +23,26 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     val targetAbi = providers.gradleProperty("targetAbi").orNull
-    if (!targetAbi.isNullOrBlank()) {
+    val splitApksProp = providers.gradleProperty("splitApks")
+      .map { it.equals("true", ignoreCase = true) }
+      .getOrElse(false)
+    if (!splitApksProp && !targetAbi.isNullOrBlank()) {
       ndk {
         abiFilters += targetAbi.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+      }
+    }
+  }
+
+  val enableAbiSplits = providers.gradleProperty("splitApks")
+    .map { it.equals("true", ignoreCase = true) }
+    .getOrElse(false)
+  if (enableAbiSplits) {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("arm64-v8a", "armeabi-v7a", "x86_64")
+        isUniversalApk = true
       }
     }
   }
@@ -74,6 +92,28 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+val enableAbiSplitCodes = providers.gradleProperty("splitApks")
+  .map { it.equals("true", ignoreCase = true) }
+  .getOrElse(false)
+if (enableAbiSplitCodes) {
+  val abiVersionOffsets = mapOf(
+    "armeabi-v7a" to 1,
+    "arm64-v8a" to 2,
+    "x86_64" to 3
+  )
+  androidComponents {
+    onVariants { variant ->
+      variant.outputs.forEach { output ->
+        val abi = output.filters
+          .find { it.filterType == FilterConfiguration.FilterType.ABI }
+          ?.identifier
+        val baseCode = output.versionCode.orNull ?: 1
+        output.versionCode.set(baseCode * 10 + (abiVersionOffsets[abi] ?: 0))
+      }
+    }
   }
 }
 
