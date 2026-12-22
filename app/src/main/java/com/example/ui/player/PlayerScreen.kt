@@ -41,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -105,10 +104,9 @@ import com.example.R
 import com.example.data.model.AspectRatioMode
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
-import com.example.data.model.TranscriptionState
+import com.example.data.model.TranscriptionMode
 import com.example.data.subtitle.SttLanguageCatalog
 import com.example.ui.components.TranscriptionStatusBanner
-import com.example.ui.theme.CyanMuted
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.MonoTimeStyle
@@ -153,7 +151,8 @@ fun PlayerScreen(
   onColorPresetChange: (com.example.data.model.SubtitleColorPreset) -> Unit,
   onBackgroundStyleChange: (com.example.data.model.SubtitleBackgroundStyle) -> Unit,
   onBottomMarginChange: (Float) -> Unit,
-  onPlaybackSpeedChange: (Float) -> Unit
+  onPlaybackSpeedChange: (Float) -> Unit,
+  onTranscriptionModeChange: (TranscriptionMode) -> Unit
 ) {
   val context = LocalContext.current
   val view = LocalView.current
@@ -601,7 +600,7 @@ fun PlayerScreen(
               )
             )
             .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           IconButton(
@@ -618,7 +617,7 @@ fun PlayerScreen(
               imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
               contentDescription = stringResource(R.string.cd_back),
               tint = Color.White,
-              modifier = Modifier.size(21.dp)
+              modifier = Modifier.size(20.dp)
             )
           }
           Column(modifier = Modifier.weight(1f)) {
@@ -729,10 +728,6 @@ fun PlayerScreen(
             interactionTick++
             sheetState = PlayerSheetState.Subtitles
           },
-          onAutoSubClick = {
-            interactionTick++
-            if (uiState.isTranscribingThisVideo) onCancelTranscription() else onGenerateEnglishSubtitles()
-          },
           onCancelTranscription = onCancelTranscription,
           onDismissTranscription = onDismissTranscription,
           modifier = Modifier
@@ -769,6 +764,7 @@ fun PlayerScreen(
         onBackgroundStyleChange = onBackgroundStyleChange,
         onBottomMarginPreview = { previewBottomMarginDp = it },
         onBottomMarginCommit = onBottomMarginChange,
+        onTranscriptionModeChange = onTranscriptionModeChange,
         onSeekToCue = { targetMs ->
           exoPlayer.seekTo(targetMs)
           positionState.longValue = targetMs
@@ -817,7 +813,7 @@ private fun SubtitleOverlayLayer(
       isRtl = isRtl,
       modifier = modifier.padding(
         horizontal = 16.dp,
-        vertical = (prefs.bottomMarginDp + if (controlsVisible) 76f else 0f).dp
+        vertical = (prefs.bottomMarginDp + if (controlsVisible) 64f else 0f).dp
       )
     )
   }
@@ -834,7 +830,6 @@ private fun PlayerBottomControls(
   onTogglePlay: () -> Unit,
   onOpenSpeed: () -> Unit,
   onOpenSubtitles: () -> Unit,
-  onAutoSubClick: () -> Unit,
   onCancelTranscription: () -> Unit,
   onDismissTranscription: () -> Unit,
   modifier: Modifier = Modifier
@@ -843,18 +838,18 @@ private fun PlayerBottomControls(
     modifier = modifier
       .background(
         Brush.verticalGradient(
-          listOf(Color.Transparent, OledBlack.copy(alpha = 0.92f))
+          listOf(Color.Transparent, OledBlack.copy(alpha = 0.9f))
         )
       )
       .windowInsetsPadding(WindowInsets.navigationBars)
-      .padding(horizontal = 12.dp, vertical = 6.dp)
+      .padding(horizontal = 10.dp, vertical = 2.dp)
   ) {
     TranscriptionStatusBanner(
       state = uiState.transcriptionState,
       onCancel = onCancelTranscription,
       onDismiss = onDismissTranscription,
       onOpenCompleted = { _, _ -> onDismissTranscription() },
-      modifier = Modifier.padding(bottom = 4.dp)
+      modifier = Modifier.padding(bottom = 2.dp)
     )
 
     // Isolated scrubber row: ONLY this row reads positionState / durationState
@@ -864,47 +859,38 @@ private fun PlayerBottomControls(
       onSeek = onSeek
     )
 
-    // Compact Controls Row (all touch targets >= 48.dp)
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween
+    // Symmetrical compact control bar: Play/Pause + Skip dead-center, Speed left, Subtitles right
+    Box(
+      modifier = Modifier.fillMaxWidth()
     ) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-          shape = RoundedCornerShape(8.dp),
-          color = SlateElevated.copy(alpha = 0.82f),
-          border = BorderStroke(0.5.dp, HairlineBorder),
-          onClick = onOpenSpeed,
-          modifier = Modifier.testTag("player_speed_button")
+      Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = SlateElevated.copy(alpha = 0.78f),
+        border = BorderStroke(0.5.dp, HairlineBorder),
+        onClick = onOpenSpeed,
+        modifier = Modifier
+          .align(Alignment.CenterStart)
+          .testTag("player_speed_button")
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-          ) {
-            Icon(Icons.Rounded.Speed, null, tint = ElectricCyan, modifier = Modifier.size(14.dp))
-            Text(
-              text = Formatters.formatSpeed(uiState.prefs.defaultPlaybackSpeed),
-              style = MonoTimeStyle.copy(fontSize = 11.sp),
-              color = Color.White
-            )
-          }
-        }
-        IconButton(
-          onClick = onOpenSubtitles,
-          modifier = Modifier.testTag("player_subtitles_button")
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Subtitles,
-            contentDescription = stringResource(R.string.cd_subtitles),
-            tint = if (uiState.activeTrackId != null) ElectricCyan else Color.White,
-            modifier = Modifier.size(21.dp)
+          Icon(Icons.Rounded.Speed, null, tint = ElectricCyan, modifier = Modifier.size(13.dp))
+          Text(
+            text = Formatters.formatSpeed(uiState.prefs.defaultPlaybackSpeed),
+            style = MonoTimeStyle.copy(fontSize = 10.5.sp),
+            color = Color.White
           )
         }
       }
 
-      Row(verticalAlignment = Alignment.CenterVertically) {
+      Row(
+        modifier = Modifier.align(Alignment.Center),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+      ) {
         IconButton(
           onClick = { onSkipBy(-10_000L) },
           modifier = Modifier.testTag("player_rewind_button")
@@ -913,7 +899,7 @@ private fun PlayerBottomControls(
             imageVector = Icons.Rounded.FastRewind,
             contentDescription = "Rewind 10 seconds",
             tint = Color.White,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(23.dp)
           )
         }
         Surface(
@@ -930,7 +916,7 @@ private fun PlayerBottomControls(
               imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
               contentDescription = stringResource(if (isPlaying) R.string.cd_pause else R.string.cd_play),
               tint = OnElectricCyan,
-              modifier = Modifier.size(28.dp)
+              modifier = Modifier.size(26.dp)
             )
           }
         }
@@ -942,55 +928,31 @@ private fun PlayerBottomControls(
             imageVector = Icons.Rounded.FastForward,
             contentDescription = "Forward 10 seconds",
             tint = Color.White,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(23.dp)
           )
         }
       }
 
-      Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (uiState.isTranscribingThisVideo) CyanMuted else ElectricCyan,
-        border = if (uiState.isTranscribingThisVideo) BorderStroke(1.dp, ElectricCyan) else null,
-        onClick = onAutoSubClick,
-        modifier = Modifier.testTag("player_auto_sub_button")
+      IconButton(
+        onClick = onOpenSubtitles,
+        modifier = Modifier
+          .align(Alignment.CenterEnd)
+          .testTag("player_subtitles_button")
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Box(contentAlignment = Alignment.Center) {
           if (uiState.isTranscribingThisVideo) {
             CircularProgressIndicator(
-              modifier = Modifier.size(13.dp),
+              modifier = Modifier.size(28.dp),
               color = ElectricCyan,
               strokeWidth = 2.dp
             )
-            val pct = (uiState.transcriptionState as? TranscriptionState.Transcribing)
-              ?.progress?.times(100)?.toInt() ?: 0
-            Text(
-              text = "$pct%",
-              style = MonoTimeStyle.copy(fontSize = 11.sp),
-              color = ElectricCyan
-            )
-          } else {
-            val activeLang = SttLanguageCatalog.findByCode(uiState.prefs.selectedSttLanguageCode)
-            Icon(
-              imageVector = Icons.Rounded.AutoAwesome,
-              contentDescription = stringResource(R.string.action_generate_subtitles),
-              tint = OnElectricCyan,
-              modifier = Modifier.size(15.dp)
-            )
-            Text(
-              text = if (activeLang.code == "en") {
-                stringResource(R.string.action_auto_sub)
-              } else {
-                "Sub · ${activeLang.shortTag}"
-              },
-              style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-              fontWeight = FontWeight.Bold,
-              color = OnElectricCyan
-            )
           }
+          Icon(
+            imageVector = Icons.Rounded.Subtitles,
+            contentDescription = stringResource(R.string.cd_subtitles),
+            tint = if (uiState.activeTrackId != null || uiState.isTranscribingThisVideo) ElectricCyan else Color.White,
+            modifier = Modifier.size(21.dp)
+          )
         }
       }
     }

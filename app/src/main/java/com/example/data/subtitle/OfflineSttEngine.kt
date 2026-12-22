@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.db.SubtitleCueEntity
 import com.example.data.db.SubtitleTrackEntity
+import com.example.data.model.TranscriptionMode
 import com.example.data.model.TranscriptionState
 import com.example.data.model.WordToken
 import com.example.data.repository.MediaLibraryRepository
@@ -41,12 +42,31 @@ class OfflineSttEngine(
   @Volatile
   private var cachedModelLang: String? = null
 
-  fun startEnglishTranscription(videoUri: String, videoTitle: String) {
-    startTranscription(videoUri, videoTitle, "en")
+  fun startEnglishTranscription(
+    videoUri: String,
+    videoTitle: String,
+    mode: TranscriptionMode = TranscriptionMode.ACCURATE
+  ) {
+    startTranscription(videoUri, videoTitle, "en", mode)
   }
 
-  fun startTranscription(videoUri: String, videoTitle: String, languageCode: String) {
-    val lang = SttLanguageCatalog.findByCode(languageCode)
+  fun startTranscription(
+    videoUri: String,
+    videoTitle: String,
+    languageCode: String,
+    mode: TranscriptionMode = TranscriptionMode.ACCURATE
+  ) {
+    // Auto-upgrade English to downloaded HD model in Accurate mode when available
+    val effectiveCode = if (mode == TranscriptionMode.ACCURATE &&
+      languageCode == "en" &&
+      modelManager.isLanguageReady("en-hd")
+    ) {
+      "en-hd"
+    } else {
+      languageCode
+    }
+    val lang = SttLanguageCatalog.findByCode(effectiveCode)
+    val isFast = mode == TranscriptionMode.FAST
     val current = _state.value
     if ((current is TranscriptionState.PreparingModel || current is TranscriptionState.Transcribing) &&
       activeJob?.isActive == true
@@ -70,10 +90,14 @@ class OfflineSttEngine(
         val model = loadOrReuseModel(lang.code)
 
         recognizer = Recognizer(model, 16_000.0f).apply {
-          setWords(true)
+          setWords(!isFast)
+          setPartialWords(false)
         }
 
         val collectedWords = mutableListOf<WordToken>()
+        val collectedSegments = mutableListOf<Triple<Long, Long, String>>()
+        var lastSegmentEndMs = 0L
+        var lastAudioTimeMs = 0L
         var lastPhrase = ""
         var lastEmitMs = 0L
 
@@ -81,7 +105,7 @@ class OfflineSttEngine(
           videoUri = videoUri,
           videoTitle = videoTitle,
           progress = 0.02f,
-          stageLabel = "Decoding & transcribing (${lang.shortTag})…",
+          stageLabel = "${mode.label} · ${lang.shortTag}…",
           latestPhrase = "",
           languageCode = lang.code,
           languageLabel = lang.displayName
@@ -89,17 +113,31 @@ class OfflineSttEngine(
 
         AudioPcmExtractor.streamAs16kMonoPcm(
           context = context,
-          videoUri = Uri.parse(videoUri)
-        ) { chunk, length, progress ->
+          videoUri = Uri.parse(videoUri),
+          chunkBytes = if (isFast) AudioPcmExtractor.FAST_CHUNK_BYTES else AudioPcmExtractor.DEFAULT_CHUNK_BYTES,
+          enhanceAudio = !isFast
+        ) { chunk, length, progress, endTimeSec ->
           val activeRecognizer = recognizer ?: return@streamAs16kMonoPcm
+          val endMs = (endTimeSec * 1000.0).toLong().coerceAtLeast(lastAudioTimeMs)
+          lastAudioTimeMs = endMs
+
           val isSegmentFinal = activeRecognizer.acceptWaveForm(chunk, length)
           if (isSegmentFinal) {
-            val words = CueSegmenter.parseVoskWords(activeRecognizer.result)
-            if (words.isNotEmpty()) {
-              collectedWords.addAll(words)
-              lastPhrase = words.takeLast(8).joinToString(" ") { it.word }
+            if (isFast) {
+              val segText = CueSegmenter.parseSegmentText(activeRecognizer.result)
+              if (segText.isNotEmpty()) {
+                collectedSegments.add(Triple(lastSegmentEndMs, endMs, segText))
+                lastPhrase = segText.split(' ').takeLast(8).joinToString(" ")
+              }
+              lastSegmentEndMs = endMs
+            } else {
+              val words = CueSegmenter.parseVoskWords(activeRecognizer.result)
+              if (words.isNotEmpty()) {
+                collectedWords.addAll(words)
+                lastPhrase = words.takeLast(8).joinToString(" ") { it.word }
+              }
             }
-          } else {
+          } else if (!isFast) {
             val partial = CueSegmenter.parsePartialText(activeRecognizer.partialResult)
             if (partial.isNotEmpty()) {
               lastPhrase = partial.split(' ').takeLast(8).joinToString(" ")
@@ -107,14 +145,15 @@ class OfflineSttEngine(
           }
 
           val now = System.currentTimeMillis()
-          if (now - lastEmitMs >= 160L || progress >= 0.99f) {
+          val emitIntervalMs = if (isFast) 280L else 160L
+          if (now - lastEmitMs >= emitIntervalMs || progress >= 0.99f) {
             lastEmitMs = now
             if (activeJob === launchedJob) {
               _state.value = TranscriptionState.Transcribing(
                 videoUri = videoUri,
                 videoTitle = videoTitle,
                 progress = progress.coerceIn(0.02f, 0.97f),
-                stageLabel = "Transcribing ${lang.displayName} (${(progress * 100).toInt()}%)",
+                stageLabel = "${mode.label} · ${lang.displayName} (${(progress * 100).toInt()}%)",
                 latestPhrase = lastPhrase,
                 languageCode = lang.code,
                 languageLabel = lang.displayName
@@ -123,12 +162,19 @@ class OfflineSttEngine(
           }
         }
 
-        val finalWords = CueSegmenter.parseVoskWords(recognizer.finalResult)
-        if (finalWords.isNotEmpty()) {
-          collectedWords.addAll(finalWords)
+        val cues = if (isFast) {
+          val tailText = CueSegmenter.parseSegmentText(recognizer.finalResult)
+          if (tailText.isNotEmpty()) {
+            collectedSegments.add(Triple(lastSegmentEndMs, lastAudioTimeMs.coerceAtLeast(lastSegmentEndMs + 900L), tailText))
+          }
+          CueSegmenter.segmentTextChunksIntoCues(collectedSegments)
+        } else {
+          val finalWords = CueSegmenter.parseVoskWords(recognizer.finalResult)
+          if (finalWords.isNotEmpty()) {
+            collectedWords.addAll(finalWords)
+          }
+          CueSegmenter.segmentWordsIntoCues(collectedWords)
         }
-
-        val cues = CueSegmenter.segmentWordsIntoCues(collectedWords)
         if (cues.isEmpty()) {
           throw IOException("No ${lang.displayName} speech was detected in this video's audio.")
         }
@@ -146,7 +192,7 @@ class OfflineSttEngine(
 
         val trackId = subtitleRepository.saveGeneratedTrack(
           videoUri = videoUri,
-          label = "${lang.displayName} (Offline Vosk)",
+          label = "${lang.displayName} (${mode.label})",
           languageCode = lang.code,
           source = SubtitleTrackEntity.voskSourceFor(lang.code),
           cues = entities,

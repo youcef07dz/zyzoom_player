@@ -602,7 +602,12 @@ class LibraryViewModel(
       }
       return
     }
-    sttEngine.startTranscription(videoUri, videoTitle, selectedCode)
+    sttEngine.startTranscription(
+      videoUri = videoUri,
+      videoTitle = videoTitle,
+      languageCode = selectedCode,
+      mode = uiState.value.prefs.transcriptionMode
+    )
   }
 
   fun selectSttLanguage(languageCode: String) {

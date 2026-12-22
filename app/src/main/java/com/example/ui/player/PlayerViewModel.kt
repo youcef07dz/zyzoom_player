@@ -10,6 +10,7 @@ import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
+import com.example.data.model.TranscriptionMode
 import com.example.data.model.TranscriptionState
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.MediaLibraryRepository
@@ -186,7 +187,18 @@ class PlayerViewModel(
       }
       return
     }
-    sttEngine.startTranscription(videoUri, _videoTitle.value, selectedCode)
+    sttEngine.startTranscription(
+      videoUri = videoUri,
+      videoTitle = _videoTitle.value,
+      languageCode = selectedCode,
+      mode = uiState.value.prefs.transcriptionMode
+    )
+  }
+
+  fun updateTranscriptionMode(mode: TranscriptionMode) {
+    viewModelScope.launch {
+      prefsRepo.updateTranscriptionMode(mode)
+    }
   }
 
   fun selectSttLanguage(languageCode: String) {

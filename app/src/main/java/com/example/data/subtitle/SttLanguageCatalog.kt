@@ -36,7 +36,17 @@ object SttLanguageCatalog {
       archiveName = "vosk-model-small-en-us-0.15.zip",
       downloadUrl = "${BASE_URL}vosk-model-small-en-us-0.15.zip",
       approxSizeMb = 40,
-      note = "Built in"
+      note = "Built in · Fast"
+    ),
+    SttLanguage(
+      code = "en-hd",
+      displayName = "English (HD Accurate)",
+      nativeName = "English · HD",
+      modelDirName = "vosk-model-en-us-0.22-lgraph",
+      archiveName = "vosk-model-en-us-0.22-lgraph.zip",
+      downloadUrl = "${BASE_URL}vosk-model-en-us-0.22-lgraph.zip",
+      approxSizeMb = 128,
+      note = "Higher accuracy"
     ),
     SttLanguage(
       code = "ar",

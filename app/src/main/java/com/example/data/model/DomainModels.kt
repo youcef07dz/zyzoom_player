@@ -54,6 +54,11 @@ enum class SubtitleBackgroundStyle(val label: String) {
   SHADOW_ONLY("Shadow")
 }
 
+enum class TranscriptionMode(val label: String, val hint: String) {
+  FAST("Fast", "Quicker decoding"),
+  ACCURATE("Accurate", "Cleaner audio & timing")
+}
+
 @Immutable
 data class SubtitleStylePrefs(
   val fontSizeSp: Float = 19f,
@@ -67,7 +72,8 @@ data class SubtitleStylePrefs(
   val viewMode: ViewMode = ViewMode.LIST,
   val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.FOLDERS,
   val selectedSttLanguageCode: String = "en",
-  val selectedTranslateLanguageCode: String = "ar"
+  val selectedTranslateLanguageCode: String = "ar",
+  val transcriptionMode: TranscriptionMode = TranscriptionMode.ACCURATE
 )
 
 sealed interface TranscriptionState {

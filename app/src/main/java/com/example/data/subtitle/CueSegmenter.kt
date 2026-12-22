@@ -6,10 +6,10 @@ import org.json.JSONObject
 
 object CueSegmenter {
   private const val MAX_LINE_CHARS = 42
-  private const val MAX_CUE_CHARS = 82
-  private const val MAX_CUE_DURATION_SEC = 4.6
-  private const val PAUSE_BREAK_SEC = 0.65
-  private const val MIN_CUE_DURATION_MS = 900L
+  private const val MAX_CUE_CHARS = 80
+  private const val MAX_CUE_DURATION_SEC = 4.4
+  private const val PAUSE_BREAK_SEC = 0.55
+  private const val MIN_CUE_DURATION_MS = 850L
 
   fun parseVoskWords(jsonString: String): List<WordToken> {
     if (jsonString.isBlank()) return emptyList()
@@ -32,11 +32,67 @@ object CueSegmenter {
     }.getOrDefault(emptyList())
   }
 
+  fun parseSegmentText(jsonString: String): String {
+    if (jsonString.isBlank()) return ""
+    return runCatching {
+      JSONObject(jsonString).optString("text", "").trim()
+    }.getOrDefault("")
+  }
+
   fun parsePartialText(jsonString: String): String {
     if (jsonString.isBlank()) return ""
     return runCatching {
       JSONObject(jsonString).optString("partial", "").trim()
     }.getOrDefault("")
+  }
+
+  fun segmentTextChunksIntoCues(segments: List<Triple<Long, Long, String>>): List<TimedCue> {
+    if (segments.isEmpty()) return emptyList()
+    val cues = mutableListOf<TimedCue>()
+    for ((rawStartMs, rawEndMs, rawText) in segments) {
+      val words = rawText.split(Regex("\\s+")).filter { it.isNotBlank() }.map { formatWord(it) }
+      if (words.isEmpty()) continue
+      val safeStart = rawStartMs.coerceAtLeast(0L)
+      val safeEnd = rawEndMs.coerceAtLeast(safeStart + MIN_CUE_DURATION_MS)
+      val totalDur = (safeEnd - safeStart).coerceAtLeast(MIN_CUE_DURATION_MS)
+      val chunks = mutableListOf<List<String>>()
+      val bucket = mutableListOf<String>()
+      var bucketChars = 0
+      for (w in words) {
+        val next = bucketChars + (if (bucket.isEmpty()) 0 else 1) + w.length
+        if (bucket.isNotEmpty() && next > MAX_CUE_CHARS) {
+          chunks.add(bucket.toList())
+          bucket.clear()
+          bucketChars = 0
+        }
+        bucket.add(w)
+        bucketChars += (if (bucket.size == 1) 0 else 1) + w.length
+      }
+      if (bucket.isNotEmpty()) chunks.add(bucket.toList())
+
+      val totalWords = words.size.coerceAtLeast(1)
+      var cursorMs = safeStart
+      chunks.forEachIndexed { idx, chunkWords ->
+        val shareMs = if (idx == chunks.lastIndex) {
+          safeEnd - cursorMs
+        } else {
+          ((chunkWords.size.toDouble() / totalWords) * totalDur).toLong().coerceAtLeast(650L)
+        }
+        val cueEnd = (cursorMs + shareMs).coerceAtMost(safeEnd).coerceAtLeast(cursorMs + 250L)
+        val wrapped = wrapTwoLines(chunkWords)
+        val capitalized = wrapped.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        cues.add(
+          TimedCue(
+            index = cues.size,
+            startMs = cursorMs,
+            endMs = cueEnd,
+            text = capitalized
+          )
+        )
+        cursorMs = cueEnd
+      }
+    }
+    return clampCueOverlaps(cues)
   }
 
   fun segmentWordsIntoCues(words: List<WordToken>): List<TimedCue> {
@@ -78,7 +134,10 @@ object CueSegmenter {
     }
     flush()
 
-    // Ensure consecutive cues never overlap
+    return clampCueOverlaps(cues)
+  }
+
+  private fun clampCueOverlaps(cues: List<TimedCue>): List<TimedCue> {
     return cues.mapIndexed { idx, cue ->
       if (idx + 1 < cues.size && cue.endMs > cues[idx + 1].startMs) {
         val clampedEnd = (cues[idx + 1].startMs - 40L).coerceAtLeast(cue.startMs + 250L)

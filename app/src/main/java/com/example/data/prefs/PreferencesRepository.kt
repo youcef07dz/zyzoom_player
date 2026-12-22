@@ -14,6 +14,7 @@ import com.example.data.model.SortOrder
 import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
 import com.example.data.model.SubtitleStylePrefs
+import com.example.data.model.TranscriptionMode
 import com.example.data.model.ViewMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -34,6 +35,7 @@ class PreferencesRepository(private val context: Context) {
     val LIBRARY_DISPLAY_MODE = stringPreferencesKey("library_display_mode")
     val SELECTED_STT_LANGUAGE_CODE = stringPreferencesKey("selected_stt_language_code")
     val SELECTED_TRANSLATE_LANGUAGE_CODE = stringPreferencesKey("selected_translate_language_code")
+    val TRANSCRIPTION_MODE = stringPreferencesKey("transcription_mode")
   }
 
   val prefsFlow: Flow<SubtitleStylePrefs> = context.subFrameDataStore.data.map { prefs ->
@@ -58,7 +60,10 @@ class PreferencesRepository(private val context: Context) {
         ?.let { runCatching { LibraryDisplayMode.valueOf(it) }.getOrNull() }
         ?: LibraryDisplayMode.FOLDERS,
       selectedSttLanguageCode = prefs[Keys.SELECTED_STT_LANGUAGE_CODE] ?: "en",
-      selectedTranslateLanguageCode = prefs[Keys.SELECTED_TRANSLATE_LANGUAGE_CODE] ?: "ar"
+      selectedTranslateLanguageCode = prefs[Keys.SELECTED_TRANSLATE_LANGUAGE_CODE] ?: "ar",
+      transcriptionMode = prefs[Keys.TRANSCRIPTION_MODE]
+        ?.let { runCatching { TranscriptionMode.valueOf(it) }.getOrNull() }
+        ?: TranscriptionMode.ACCURATE
     )
   }
 
@@ -108,5 +113,9 @@ class PreferencesRepository(private val context: Context) {
 
   suspend fun updateSelectedTranslateLanguage(languageCode: String) {
     context.subFrameDataStore.edit { it[Keys.SELECTED_TRANSLATE_LANGUAGE_CODE] = languageCode }
+  }
+
+  suspend fun updateTranscriptionMode(mode: TranscriptionMode) {
+    context.subFrameDataStore.edit { it[Keys.TRANSCRIPTION_MODE] = mode.name }
   }
 }

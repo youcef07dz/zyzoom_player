@@ -83,6 +83,7 @@ import com.example.data.model.SubtitleBackgroundStyle
 import com.example.data.model.SubtitleColorPreset
 import com.example.data.model.SubtitleStylePrefs
 import com.example.data.model.TimedCue
+import com.example.data.model.TranscriptionMode
 import com.example.data.subtitle.SttLanguageCatalog
 import com.example.data.subtitle.TranslationLanguageCatalog
 import com.example.data.subtitle.TranslationState
@@ -132,6 +133,7 @@ fun SubtitleControlSheet(
   onBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
   onBottomMarginPreview: (Float) -> Unit,
   onBottomMarginCommit: (Float) -> Unit,
+  onTranscriptionModeChange: (TranscriptionMode) -> Unit,
   onSeekToCue: (Long) -> Unit
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -146,7 +148,7 @@ fun SubtitleControlSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(bottom = 20.dp)
+        .padding(bottom = 14.dp)
     ) {
       TabRow(
         selectedTabIndex = selectedTab.ordinal,
@@ -169,6 +171,7 @@ fun SubtitleControlSheet(
             text = {
               Text(
                 text = stringResource(tab.labelRes),
+                fontSize = 13.sp,
                 color = if (isSelected) ElectricCyan else TextSecondary,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
               )
@@ -186,6 +189,7 @@ fun SubtitleControlSheet(
             onGenerateEnglish()
             onDismiss()
           },
+          onTranscriptionModeChange = onTranscriptionModeChange,
           onOpenLanguages = onOpenLanguages,
           onOpenTranslateLanguages = onOpenTranslateLanguages,
           onTranslateToArabic = onTranslateToArabic,
@@ -230,6 +234,7 @@ private fun TracksTabContent(
   uiState: PlayerUiState,
   onSelectTrack: (Long?) -> Unit,
   onGenerateEnglish: () -> Unit,
+  onTranscriptionModeChange: (TranscriptionMode) -> Unit,
   onOpenLanguages: () -> Unit,
   onOpenTranslateLanguages: () -> Unit,
   onTranslateToArabic: (Long?) -> Unit,
@@ -241,50 +246,99 @@ private fun TracksTabContent(
   onDeleteTrack: (Long) -> Unit
 ) {
   val activeLang = SttLanguageCatalog.findByCode(uiState.prefs.selectedSttLanguageCode)
+  val activeMode = uiState.prefs.transcriptionMode
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(14.dp)
+      .padding(horizontal = 12.dp, vertical = 10.dp)
       .verticalScroll(rememberScrollState()),
-    verticalArrangement = Arrangement.spacedBy(8.dp)
+    verticalArrangement = Arrangement.spacedBy(7.dp)
   ) {
+    // Compact Fast / Accurate transcription quality toggle
+    Surface(
+      shape = RoundedCornerShape(10.dp),
+      color = SlateSurface,
+      border = BorderStroke(0.5.dp, HairlineBorder),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+      ) {
+        TranscriptionMode.entries.forEach { mode ->
+          val selected = mode == activeMode
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (selected) CyanMuted else Color.Transparent,
+            border = if (selected) BorderStroke(0.5.dp, ElectricCyan.copy(alpha = 0.7f)) else null,
+            onClick = { onTranscriptionModeChange(mode) },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("transcribe_mode_${mode.name.lowercase()}")
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+              horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+              Text(
+                text = mode.label,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+              )
+              Text(
+                text = mode.hint,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (selected) ElectricCyan.copy(alpha = 0.85f) else TextSecondary,
+                maxLines = 1
+              )
+            }
+          }
+        }
+      }
+    }
+
     Row(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       Button(
         onClick = onGenerateEnglish,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(
           containerColor = ElectricCyan,
           contentColor = OnElectricCyan
         ),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
         modifier = Modifier
           .weight(1f)
           .height(48.dp)
           .testTag("sheet_generate_subtitles_button")
       ) {
-        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(7.dp))
+        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
-          text = "Generate ${activeLang.displayName}",
+          text = "Transcribe ${activeLang.displayName}",
+          fontSize = 13.sp,
           fontWeight = FontWeight.SemiBold,
           maxLines = 1
         )
       }
       OutlinedButton(
         onClick = onOpenLanguages,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
         modifier = Modifier
           .height(48.dp)
           .testTag("sheet_open_languages_button")
       ) {
-        Icon(Icons.Rounded.Language, contentDescription = stringResource(R.string.title_offline_languages), tint = ElectricCyan, modifier = Modifier.size(18.dp))
+        Icon(Icons.Rounded.Language, contentDescription = stringResource(R.string.title_offline_languages), tint = ElectricCyan, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(4.dp))
-        Text(activeLang.shortTag, color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text(activeLang.shortTag, color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
       }
     }
 
@@ -616,17 +670,17 @@ private fun StyleAndSyncTabContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(14.dp)
+      .padding(horizontal = 12.dp, vertical = 10.dp)
       .verticalScroll(rememberScrollState()),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    verticalArrangement = Arrangement.spacedBy(9.dp)
   ) {
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(74.dp)
-        .clip(RoundedCornerShape(12.dp))
+        .height(62.dp)
+        .clip(RoundedCornerShape(10.dp))
         .background(OledBlack)
-        .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp)),
+        .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp)),
       contentAlignment = Alignment.Center
     ) {
       StyledSubtitleText(

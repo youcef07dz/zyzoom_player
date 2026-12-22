@@ -118,7 +118,7 @@ jobs:
           for ABI in arm64-v8a armeabi-v7a x86_64 universal; do
             SRC_APK="${APK_DIR}/app-${ABI}-${MODE}.apk"
             if [ -f "$SRC_APK" ]; then
-              cp "$SRC_APK" "dist/SubFrame-${TAG}-${ABI}.apk"
+              cp "$SRC_APK" "dist/SubFrame-${ABI}.apk"
             else
               echo "Warning: expected $SRC_APK not found"
             fi
@@ -143,13 +143,13 @@ jobs:
           body: |
             ## SubFrame — Offline Video Player & Subtitle Generator
 
-            Download the APK that matches your device architecture (Android 7.0+):
+            Download the APK that matches your device (Android 7.0+):
 
-            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-arm64-v8a.apk`** — Modern 64-bit phones/tablets (**recommended**)
-            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-armeabi-v7a.apk`** — Older 32-bit ARM devices
-            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-x86_64.apk`** — x86_64 emulators / Chromebooks
-            - **`SubFrame-${{ steps.release_meta.outputs.tag }}-universal.apk`** — All architectures combined (largest file)
+            - **`SubFrame-arm64-v8a.apk`** — Almost all modern phones and tablets (**recommended**)
+            - **`SubFrame-armeabi-v7a.apk`** — Older 32-bit Android phones
+            - **`SubFrame-x86_64.apk`** — Emulators / Chromebooks / Intel tablets
+            - **`SubFrame-universal.apk`** — Works on every device (larger file)
 
             - **Build mode**: `${{ steps.signing.outputs.build_mode }}`
             - **Offline STT**: Bundled English Vosk + manual multi-language downloads saved to `Download/SubFrame/<lang>`
-            - **Offline Translation**: Manual on-device ML Kit language packs
+            - **Offline Translation**: Manual on-device ML Kit language packs (24 languages)

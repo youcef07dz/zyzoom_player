@@ -15,12 +15,15 @@ import kotlin.coroutines.coroutineContext
 object AudioPcmExtractor {
   private const val TARGET_SAMPLE_RATE = 16_000
   private const val TIMEOUT_US = 10_000L
-  private const val CHUNK_BYTES = 4096
+  const val DEFAULT_CHUNK_BYTES = 4096
+  const val FAST_CHUNK_BYTES = 16_384
 
   suspend fun streamAs16kMonoPcm(
     context: Context,
     videoUri: Uri,
-    onPcmChunk: suspend (chunk: ByteArray, length: Int, progress: Float) -> Unit
+    chunkBytes: Int = DEFAULT_CHUNK_BYTES,
+    enhanceAudio: Boolean = false,
+    onPcmChunk: suspend (chunk: ByteArray, length: Int, progress: Float, endTimeSec: Double) -> Unit
   ) {
     val extractor = MediaExtractor()
     var decoder: MediaCodec? = null
@@ -62,20 +65,53 @@ object AudioPcmExtractor {
       decoder.start()
 
       val bufferInfo = MediaCodec.BufferInfo()
-      val outChunk = ByteArray(CHUNK_BYTES)
+      val safeChunkBytes = chunkBytes.coerceAtLeast(2048) and 1.inv()
+      val outChunk = ByteArray(safeChunkBytes)
       var outChunkPos = 0
+      var totalOutSamples = 0L
 
       // Linear resampler state
       var srcPosFrac = 0.0
       var prevMonoSample = 0.0
       var hasPrevSample = false
 
-      suspend fun pushResampledSample(sample: Short, progress: Float) {
-        val clamped = sample.toInt()
+      // Speech conditioning state (high-pass rumble filter + gentle adaptive gain)
+      var hpPrevIn = 0.0
+      var hpPrevOut = 0.0
+      var currentGain = 1.0
+      var envPeak = 0.15
+
+      fun conditionSample(raw: Double): Double {
+        if (!enhanceAudio) return raw
+        // High-pass filter (~15 Hz–80 Hz rumble/hum removal at 16 kHz)
+        val filtered = raw - hpPrevIn + 0.985 * hpPrevOut
+        hpPrevIn = raw
+        hpPrevOut = filtered
+
+        // Smooth envelope follower for quiet-dialogue lift without blowing up silence
+        val mag = kotlin.math.abs(filtered)
+        envPeak = if (mag > envPeak) {
+          envPeak * 0.992 + mag * 0.008
+        } else {
+          envPeak * 0.99992 + mag * 0.00008
+        }
+        val desiredGain = if (envPeak > 0.015) {
+          (0.65 / envPeak).coerceIn(1.0, 3.5)
+        } else {
+          1.0
+        }
+        currentGain = currentGain * 0.998 + desiredGain * 0.002
+        return (filtered * currentGain).coerceIn(-0.99, 0.99)
+      }
+
+      suspend fun pushResampledSample(sample: Double, progress: Float) {
+        val processed = conditionSample(sample)
+        val clamped = (processed * 32767.0).toInt().coerceIn(-32768, 32767)
         outChunk[outChunkPos++] = (clamped and 0xFF).toByte()
         outChunk[outChunkPos++] = ((clamped shr 8) and 0xFF).toByte()
-        if (outChunkPos >= CHUNK_BYTES) {
-          onPcmChunk(outChunk, outChunkPos, progress)
+        totalOutSamples++
+        if (outChunkPos >= safeChunkBytes) {
+          onPcmChunk(outChunk, outChunkPos, progress, totalOutSamples.toDouble() / TARGET_SAMPLE_RATE.toDouble())
           outChunkPos = 0
         }
       }
@@ -138,8 +174,7 @@ object AudioPcmExtractor {
 
               if (ratio == 1.0) {
                 for (sample in monoSamples) {
-                  val s = (sample * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
-                  pushResampledSample(s, progress)
+                  pushResampledSample(sample, progress)
                 }
               } else if (monoSamples.isNotEmpty()) {
                 var idx = srcPosFrac
@@ -155,8 +190,7 @@ object AudioPcmExtractor {
                   }
                   val s1 = monoSamples[floorIdx.coerceIn(0, monoSamples.lastIndex)]
                   val interpolated = s0 + (s1 - s0) * frac
-                  val outShort = (interpolated * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
-                  pushResampledSample(outShort, progress)
+                  pushResampledSample(interpolated, progress)
                   idx += ratio
                 }
                 srcPosFrac = idx - monoSamples.size
@@ -174,7 +208,7 @@ object AudioPcmExtractor {
       }
 
       if (outChunkPos > 0) {
-        onPcmChunk(outChunk, outChunkPos, 1f)
+        onPcmChunk(outChunk, outChunkPos, 1f, totalOutSamples.toDouble() / TARGET_SAMPLE_RATE.toDouble())
       }
     } finally {
       runCatching { decoder?.stop() }

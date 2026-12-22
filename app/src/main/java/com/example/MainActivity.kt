@@ -224,7 +224,8 @@ private fun SubFrameRoot(
           onColorPresetChange = playerViewModel::updateColorPreset,
           onBackgroundStyleChange = playerViewModel::updateBackgroundStyle,
           onBottomMarginChange = playerViewModel::updateBottomMargin,
-          onPlaybackSpeedChange = playerViewModel::updatePlaybackSpeed
+          onPlaybackSpeedChange = playerViewModel::updatePlaybackSpeed,
+          onTranscriptionModeChange = playerViewModel::updateTranscriptionMode
         )
       }
 
