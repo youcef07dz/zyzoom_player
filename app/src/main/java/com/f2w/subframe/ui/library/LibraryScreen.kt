@@ -1,15 +1,6 @@
 package com.f2w.subframe.ui.library
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -409,11 +400,7 @@ fun LibraryScreen(
               }
             }
 
-            AnimatedVisibility(
-              visible = uiState.isSearchOpen,
-              enter = expandVertically(tween(140)) + fadeIn(tween(120)),
-              exit = shrinkVertically(tween(120)) + fadeOut(tween(100))
-            ) {
+            if (uiState.isSearchOpen) {
               OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = onSearchQueryChange,
@@ -547,14 +534,7 @@ fun LibraryScreen(
             LibraryTab.RECENT -> LibraryPaneKey.RECENT
             LibraryTab.SUBTITLES -> LibraryPaneKey.SUBTITLES
           }
-          AnimatedContent(
-            targetState = paneKey,
-            transitionSpec = {
-              fadeIn(tween(115)) togetherWith fadeOut(tween(90))
-            },
-            label = "library_pane_transition"
-          ) { key ->
-            when (key) {
+          when (paneKey) {
               LibraryPaneKey.VIDEOS -> AllVideosTabContent(
                 uiState = uiState,
                 thumbnailLoader = thumbnailLoader,
@@ -606,7 +586,6 @@ fun LibraryScreen(
                 onDeleteTrack = onDeleteTrack
               )
             }
-          }
 
           TranscriptionStatusBanner(
             state = uiState.transcriptionState,
@@ -671,16 +650,8 @@ private fun LibraryModeToggleRow(
             if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
           }
           val count = if (mode == LibraryDisplayMode.FOLDERS) folderCount else videoCount
-          val pillBg by animateColorAsState(
-            targetValue = if (selected) CyanMuted else Color.Transparent,
-            animationSpec = tween(140),
-            label = "mode_pill_bg"
-          )
-          val pillFg by animateColorAsState(
-            targetValue = if (selected) ElectricCyan else TextSecondary,
-            animationSpec = tween(140),
-            label = "mode_pill_fg"
-          )
+          val pillBg = if (selected) CyanMuted else Color.Transparent
+          val pillFg = if (selected) ElectricCyan else TextSecondary
           Box(
             modifier = Modifier
               .weight(1f)
@@ -820,13 +791,15 @@ private fun SortStatusStrip(
           color = if (selected) CyanMuted else SlateSurface,
           border = BorderStroke(0.5.dp, if (selected) ElectricCyan.copy(alpha = 0.7f) else HairlineBorder),
           onClick = { onSelectFilter(filter) },
-          modifier = Modifier.testTag("filter_chip_${filter.name.lowercase()}")
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("filter_chip_${filter.name.lowercase()}")
         ) {
           Text(
             text = if (filter == VideoQuickFilter.ALL) "${filter.label} · $count" else filter.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = if (selected) ElectricCyan else TextSecondary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
           )
         }
       }
@@ -837,13 +810,15 @@ private fun SortStatusStrip(
         color = SlateSurface,
         border = BorderStroke(0.5.dp, HairlineBorder),
         onClick = onOpenSortMenu,
-        modifier = Modifier.testTag("sort_chip")
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("sort_chip")
       ) {
         Text(
           text = sortOrder.label,
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
           color = ElectricCyan,
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
       }
       Surface(
@@ -851,9 +826,11 @@ private fun SortStatusStrip(
         color = SlateSurface,
         border = BorderStroke(0.5.dp, HairlineBorder),
         onClick = onToggleDirection,
-        modifier = Modifier.testTag("sort_direction_chip")
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("sort_direction_chip")
       ) {
-        Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
           Icon(
             imageVector = if (sortDirection == SortDirection.ASC) {
               Icons.Rounded.ArrowUpward
@@ -862,7 +839,7 @@ private fun SortStatusStrip(
             },
             contentDescription = sortDirection.label,
             tint = ElectricCyan,
-            modifier = Modifier.size(13.dp)
+            modifier = Modifier.size(14.dp)
           )
         }
       }
@@ -881,15 +858,20 @@ private fun BreadcrumbBar(
     horizontalArrangement = Arrangement.spacedBy(2.dp)
   ) {
     item {
-      Text(
-        text = "Library",
-        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-        color = TextSecondary,
+      Box(
         modifier = Modifier
+          .minimumInteractiveComponentSize()
           .clip(RoundedCornerShape(6.dp))
           .clickable { onNavigate(-1) }
-          .padding(horizontal = 6.dp, vertical = 4.dp)
-      )
+          .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+      ) {
+        Text(
+          text = "Library",
+          style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+          color = TextSecondary
+        )
+      }
     }
     itemsIndexed(nodes) { index, node ->
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -900,16 +882,21 @@ private fun BreadcrumbBar(
           modifier = Modifier.size(14.dp)
         )
         val isLast = index == nodes.lastIndex
-        Text(
-          text = node.title,
-          style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-          color = if (isLast) ElectricCyan else TextSecondary,
-          maxLines = 1,
+        Box(
           modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(6.dp))
             .clickable(enabled = !isLast) { onNavigate(index) }
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-        )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = node.title,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+            color = if (isLast) ElectricCyan else TextSecondary,
+            maxLines = 1
+          )
+        }
       }
     }
   }
@@ -1159,10 +1146,10 @@ private fun PermissionScanBanner(onGrantClick: () -> Unit) {
         onClick = onGrantClick,
         colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OnElectricCyan),
         shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-        modifier = Modifier.height(36.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+        modifier = Modifier.height(48.dp)
       ) {
-        Text("Scan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("Scan", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
       }
     }
   }

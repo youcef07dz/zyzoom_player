@@ -1,9 +1,7 @@
 package com.f2w.subframe.ui.player
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -17,10 +15,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -147,6 +141,7 @@ import com.f2w.subframe.ui.theme.OledBlack
 import com.f2w.subframe.ui.theme.OnElectricCyan
 import com.f2w.subframe.ui.theme.SlateElevated
 import com.f2w.subframe.util.Formatters
+import com.f2w.subframe.util.findActivity
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
@@ -240,6 +235,7 @@ fun PlayerScreen(
   onBottomMarginChange: (Float) -> Unit,
   onPlaybackSpeedChange: (Float) -> Unit,
   onTranscriptionModeChange: (TranscriptionMode) -> Unit,
+  onRemoveMusicForSttChange: (Boolean) -> Unit,
   onVideoDecoderModeChange: (VideoDecoderMode) -> Unit,
   onVolumeBoostChange: (Int) -> Unit,
   onBackgroundAudioChange: (Boolean) -> Unit,
@@ -399,15 +395,17 @@ fun PlayerScreen(
           BackgroundPlaybackService.stop(context)
         }
         Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-          latestOnSaveProgress(
-            exoPlayer.currentPosition.coerceAtLeast(0L),
-            exoPlayer.duration.coerceAtLeast(0L)
-          )
-          if (latestBgAudioEnabled && exoPlayer.isPlaying) {
-            PlaybackSessionHolder.attach(exoPlayer, uiState.videoUri, uiState.videoTitle)
-            BackgroundPlaybackService.start(context)
-          } else if (!latestBgAudioEnabled && exoPlayer.isPlaying) {
-            exoPlayer.pause()
+          runCatching {
+            latestOnSaveProgress(
+              exoPlayer.currentPosition.coerceAtLeast(0L),
+              exoPlayer.duration.coerceAtLeast(0L)
+            )
+            if (latestBgAudioEnabled && exoPlayer.isPlaying) {
+              PlaybackSessionHolder.attach(exoPlayer, uiState.videoUri, uiState.videoTitle)
+              BackgroundPlaybackService.start(context)
+            } else if (!latestBgAudioEnabled && exoPlayer.isPlaying) {
+              exoPlayer.pause()
+            }
           }
         }
         else -> Unit
@@ -817,7 +815,9 @@ fun PlayerScreen(
                   change.consume()
                   val fractionDelta = -totalDragY / (size.height * 0.6f)
                   val targetFloat = (active.startVolume.toFloat() / maxVolume + fractionDelta).coerceIn(0f, 1f)
-                  audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (targetFloat * maxVolume).roundToInt(), 0)
+                  runCatching {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (targetFloat * maxVolume).roundToInt(), 0)
+                  }
                   hudState = GestureHudState.Volume(level = targetFloat, isDragging = true)
                 }
 
@@ -931,18 +931,14 @@ fun PlayerScreen(
 
     // Screen lock unlock button
     val lockedChrome = chromeState as? PlayerChromeState.Locked
-    AnimatedVisibility(
-      visible = lockedChrome?.showUnlockButton == true,
-      enter = fadeIn(tween(90)),
-      exit = fadeOut(tween(120)),
-      modifier = Modifier
-        .align(Alignment.CenterStart)
-        .padding(start = 16.dp)
-    ) {
+    if (lockedChrome?.showUnlockButton == true) {
       Surface(
         shape = CircleShape,
         color = OledBlack.copy(alpha = 0.82f),
-        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f))
+        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+        modifier = Modifier
+          .align(Alignment.CenterStart)
+          .padding(start = 16.dp)
       ) {
         IconButton(
           onClick = {
@@ -962,12 +958,7 @@ fun PlayerScreen(
     }
 
     // Crisp fast top & bottom control bars
-    AnimatedVisibility(
-      visible = chromeState.areControlsVisible,
-      enter = fadeIn(tween(90)),
-      exit = fadeOut(tween(130)),
-      modifier = Modifier.fillMaxSize()
-    ) {
+    if (chromeState.areControlsVisible) {
       Box(modifier = Modifier.fillMaxSize()) {
         // Compact Top Bar
         Row(
@@ -1249,6 +1240,7 @@ fun PlayerScreen(
         onBottomMarginPreview = { previewBottomMarginDp = it },
         onBottomMarginCommit = onBottomMarginChange,
         onTranscriptionModeChange = onTranscriptionModeChange,
+        onRemoveMusicForSttChange = onRemoveMusicForSttChange,
         onToggleDualSubtitles = onToggleDualSubtitles,
         onSelectSecondaryTrack = onSelectSecondaryTrack,
         onSeekToCue = { targetMs ->
@@ -1637,17 +1629,13 @@ private fun GestureHudOverlay(
   state: GestureHudState,
   modifier: Modifier = Modifier
 ) {
-  AnimatedVisibility(
-    visible = state !is GestureHudState.Hidden,
-    enter = fadeIn(tween(80)),
-    exit = fadeOut(tween(110)),
+  if (state is GestureHudState.Hidden) return
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = OledBlack.copy(alpha = 0.84f),
+    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
     modifier = modifier
   ) {
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = OledBlack.copy(alpha = 0.84f),
-      border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
-    ) {
       when (state) {
         is GestureHudState.Brightness -> {
           HudMeterContent(icon = Icons.Rounded.Brightness6, level = state.level, label = state.label)
@@ -1701,7 +1689,6 @@ private fun GestureHudOverlay(
         GestureHudState.Hidden -> Unit
       }
     }
-  }
 }
 
 @Composable
@@ -1760,10 +1747,4 @@ private fun findActiveCue(cues: List<TimedCue>, adjustedPosMs: Long): TimedCue? 
     }
   }
   return null
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-  is Activity -> this
-  is ContextWrapper -> baseContext.findActivity()
-  else -> null
 }

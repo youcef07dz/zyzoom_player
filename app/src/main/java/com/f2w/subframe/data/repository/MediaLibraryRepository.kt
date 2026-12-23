@@ -90,17 +90,17 @@ class MediaLibraryRepository(
     }
   }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
+  private val cachedDeviceEntitiesFlow: Flow<List<VideoMetaEntity>> =
+    videoMetaDao.observeByParentPrefix("$MEDIASTORE_BUCKET_PREFIX%")
+
   val cachedDeviceVideosFlow: Flow<List<VideoBrowserItem>> = combine(
-    videoMetaDao.observeByParentPrefix("$MEDIASTORE_BUCKET_PREFIX%"),
+    cachedDeviceEntitiesFlow,
     subtitleDao.observeTrackCountsByVideo()
   ) { videos, counts ->
     val countMap = HashMap<String, Int>(counts.size)
     for (row in counts) countMap[row.videoUri] = row.count
     videos.map { it.toBrowserItem(countMap[it.uri] ?: 0) }
   }.distinctUntilChanged().flowOn(Dispatchers.Default)
-
-  private val cachedDeviceEntitiesFlow: Flow<List<VideoMetaEntity>> =
-    videoMetaDao.observeByParentPrefix("$MEDIASTORE_BUCKET_PREFIX%")
 
   val cachedAutoFoldersFlow: Flow<List<FolderBrowserItem>> = combine(
     cachedDeviceEntitiesFlow,

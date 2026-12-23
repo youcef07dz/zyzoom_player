@@ -41,6 +41,7 @@ class PreferencesRepository(private val context: Context) {
     val SELECTED_STT_LANGUAGE_CODE = stringPreferencesKey("selected_stt_language_code")
     val SELECTED_TRANSLATE_LANGUAGE_CODE = stringPreferencesKey("selected_translate_language_code")
     val TRANSCRIPTION_MODE = stringPreferencesKey("transcription_mode")
+    val REMOVE_MUSIC_FOR_STT = booleanPreferencesKey("remove_music_for_stt")
     val VIDEO_DECODER_MODE = stringPreferencesKey("video_decoder_mode")
     val VOLUME_BOOST_PERCENT = intPreferencesKey("volume_boost_percent")
     val DUAL_SUBTITLES_ENABLED = booleanPreferencesKey("dual_subtitles_enabled")
@@ -78,6 +79,7 @@ class PreferencesRepository(private val context: Context) {
       transcriptionMode = prefs[Keys.TRANSCRIPTION_MODE]
         ?.let { runCatching { TranscriptionMode.valueOf(it) }.getOrNull() }
         ?: TranscriptionMode.ACCURATE,
+      removeMusicForStt = prefs[Keys.REMOVE_MUSIC_FOR_STT] ?: false,
       videoDecoderMode = prefs[Keys.VIDEO_DECODER_MODE]
         ?.let { runCatching { VideoDecoderMode.valueOf(it) }.getOrNull() }
         ?: VideoDecoderMode.AUTO,
@@ -145,6 +147,10 @@ class PreferencesRepository(private val context: Context) {
 
   suspend fun updateTranscriptionMode(mode: TranscriptionMode) {
     context.subFrameDataStore.edit { it[Keys.TRANSCRIPTION_MODE] = mode.name }
+  }
+
+  suspend fun updateRemoveMusicForStt(enabled: Boolean) {
+    context.subFrameDataStore.edit { it[Keys.REMOVE_MUSIC_FOR_STT] = enabled }
   }
 
   suspend fun updateVideoDecoderMode(mode: VideoDecoderMode) {

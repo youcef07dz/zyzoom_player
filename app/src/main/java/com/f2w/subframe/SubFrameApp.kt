@@ -53,7 +53,7 @@ class SubFrameApp : Application() {
       mediaLibraryRepository = mediaLibraryRepository,
       modelManager = voskModelManager
     )
-    translationModelManager = TranslationModelManager()
+    translationModelManager = TranslationModelManager(this)
     subtitleTranslator = SubtitleTranslator(
       subtitleRepository = subtitleRepository,
       mediaLibraryRepository = mediaLibraryRepository,

@@ -144,13 +144,18 @@ class SubtitleTranslator(
           } else {
             translator.translate(normalizedInput).awaitResult().trim()
           }
+          val finalCueText = if (translatedText.isNotBlank()) {
+            CueSegmenter.wrapSubtitleText(translatedText)
+          } else {
+            cue.text
+          }
           translatedEntities.add(
             SubtitleCueEntity(
               trackId = 0L,
               cueIndex = idx,
               startMs = cue.startMs,
               endMs = cue.endMs,
-              text = translatedText.ifBlank { cue.text }
+              text = finalCueText
             )
           )
           if ((idx % 3 == 0 || idx == total - 1) && activeJob === launchedJob) {

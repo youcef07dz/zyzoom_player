@@ -106,8 +106,7 @@ class PlayerViewModel(
   private val _initialPositionMs = MutableStateFlow(0L)
   private val _videoTitle = MutableStateFlow(initialTitle)
   private val _secondaryTrackId = MutableStateFlow<Long?>(null)
-  private val _pendingExport = MutableStateFlow<PendingSrtExport?>(null)
-  val pendingExport: StateFlow<PendingSrtExport?> = _pendingExport.asStateFlow()
+  private var pendingExport: PendingSrtExport? = null
 
   private val _events = MutableSharedFlow<PlayerEvent>()
   val events = _events.asSharedFlow()
@@ -230,13 +229,20 @@ class PlayerViewModel(
       videoUri = videoUri,
       videoTitle = _videoTitle.value,
       languageCode = selectedCode,
-      mode = uiState.value.prefs.transcriptionMode
+      mode = uiState.value.prefs.transcriptionMode,
+      removeMusic = uiState.value.prefs.removeMusicForStt
     )
   }
 
   fun updateTranscriptionMode(mode: TranscriptionMode) {
     viewModelScope.launch {
       prefsRepo.updateTranscriptionMode(mode)
+    }
+  }
+
+  fun updateRemoveMusicForStt(enabled: Boolean) {
+    viewModelScope.launch {
+      prefsRepo.updateRemoveMusicForStt(enabled)
     }
   }
 
@@ -435,7 +441,7 @@ class PlayerViewModel(
       runCatching { subtitleRepo.buildSrtString(trackId, offset) }
         .onSuccess { (fileName, _) ->
           val export = PendingSrtExport(trackId, fileName, offset)
-          _pendingExport.value = export
+          pendingExport = export
           _events.emit(PlayerEvent.LaunchCreateSrt(export))
         }
         .onFailure { _events.emit(PlayerEvent.ShowToast("Could not prepare SRT export")) }
@@ -443,8 +449,8 @@ class PlayerViewModel(
   }
 
   fun completeExportSrt(targetUri: Uri) {
-    val export = _pendingExport.value ?: return
-    _pendingExport.value = null
+    val export = pendingExport ?: return
+    pendingExport = null
     viewModelScope.launch {
       subtitleRepo.writeSrtToUri(export.trackId, targetUri, export.offsetMs)
         .onSuccess { name -> _events.emit(PlayerEvent.ShowToast("Saved $name")) }

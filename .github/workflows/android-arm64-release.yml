@@ -1,12 +1,6 @@
 name: Build Split APKs & Release
 
 on:
-  push:
-    branches:
-      - main
-      - master
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       release_tag:

@@ -14,9 +14,17 @@ data class TranslationLanguage(
 ) {
   val shortTag: String
     get() = code.uppercase()
+
+  val archiveName: String
+    get() = "mlkit-translate-$code.zip"
+
+  val backupRelativePath: String
+    get() = "${TranslationLanguageCatalog.SUBFRAME_TRANSLATIONS_ROOT}/$code"
 }
 
 object TranslationLanguageCatalog {
+  const val SUBFRAME_TRANSLATIONS_ROOT = "Download/SubFrame/translations"
+
   val languages: List<TranslationLanguage> = listOf(
     TranslationLanguage("ar", TranslateLanguage.ARABIC, "Arabic", "العربية", isRtl = true),
     TranslationLanguage("en", TranslateLanguage.ENGLISH, "English", "English"),

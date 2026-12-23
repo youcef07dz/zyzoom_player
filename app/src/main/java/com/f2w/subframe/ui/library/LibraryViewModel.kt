@@ -178,8 +178,7 @@ class LibraryViewModel(
   private var mediaObserverJob: Job? = null
   private var activeScanJob: Job? = null
   private var folderLoadJob: Job? = null
-  private val _pendingExport = MutableStateFlow<PendingSrtExport?>(null)
-  val pendingExport: StateFlow<PendingSrtExport?> = _pendingExport.asStateFlow()
+  private var pendingExport: PendingSrtExport? = null
 
   init {
     viewModelScope.launch {
@@ -218,7 +217,7 @@ class LibraryViewModel(
 
   private val queryFlow = combine(
     _isSearchOpen,
-    _searchQuery,
+    _searchQuery.debounce(100L),
     _quickFilter,
     prefsRepo.prefsFlow
   ) { open, q, filter, prefs ->
@@ -576,30 +575,47 @@ class LibraryViewModel(
       _safVideos.value = contents.videos
       _folderLoadState.value = FolderLoadState.Ready
 
-      contents.videos.forEach { video ->
+      val pendingUpdates = HashMap<String, Triple<Long, Int, Int>>()
+      for (video in contents.videos) {
         if (_breadcrumb.value.lastOrNull()?.folderUri != node.folderUri) return@launch
         if (video.durationMs == 0L || video.width == 0) {
           val enriched = mediaRepo.enrichVideoMetadataIfNeeded(video.uri)
-          if (enriched != null && _breadcrumb.value.lastOrNull()?.folderUri == node.folderUri) {
-            _safVideos.value = _safVideos.value.map { item ->
-              if (item.uri == enriched.uri) {
-                item.copy(
-                  durationMs = enriched.durationMs,
-                  width = enriched.width,
-                  height = enriched.height
-                )
-              } else item
-            }
+          if (enriched != null) {
+            pendingUpdates[enriched.uri] = Triple(enriched.durationMs, enriched.width, enriched.height)
           }
         }
+        // Flush in small batches to avoid hammering Compose with full list reallocations
+        if (pendingUpdates.size >= 8 && _breadcrumb.value.lastOrNull()?.folderUri == node.folderUri) {
+          applySafEnrichmentBatch(pendingUpdates)
+          pendingUpdates.clear()
+        }
       }
+      if (pendingUpdates.isNotEmpty() && _breadcrumb.value.lastOrNull()?.folderUri == node.folderUri) {
+        applySafEnrichmentBatch(pendingUpdates)
+      }
+    }
+  }
+
+  private fun applySafEnrichmentBatch(updates: Map<String, Triple<Long, Int, Int>>) {
+    _safVideos.value = _safVideos.value.map { item ->
+      val enriched = updates[item.uri] ?: return@map item
+      item.copy(
+        durationMs = enriched.first,
+        width = enriched.second,
+        height = enriched.third
+      )
     }
   }
 
   fun openExternalVideo(uri: Uri) {
     viewModelScope.launch {
-      val video = mediaRepo.registerExternalVideo(uri)
-      _events.emit(LibraryEvent.LaunchPlayer(video.uri, video.title))
+      runCatching {
+        mediaRepo.registerExternalVideo(uri)
+      }.onSuccess { video ->
+        _events.emit(LibraryEvent.LaunchPlayer(video.uri, video.title))
+      }.onFailure {
+        _events.emit(LibraryEvent.ShowToast("Unable to open selected video."))
+      }
     }
   }
 
@@ -626,7 +642,8 @@ class LibraryViewModel(
       videoUri = videoUri,
       videoTitle = videoTitle,
       languageCode = selectedCode,
-      mode = uiState.value.prefs.transcriptionMode
+      mode = uiState.value.prefs.transcriptionMode,
+      removeMusic = uiState.value.prefs.removeMusicForStt
     )
   }
 
@@ -710,7 +727,13 @@ class LibraryViewModel(
       viewModelScope.launch {
         result.onSuccess { lang ->
           prefsRepo.updateSelectedTranslateLanguage(lang.code)
-          _events.emit(LibraryEvent.ShowToast("${lang.displayName} translation ready offline"))
+          val state = translationModelManager.modelStates.value[lang.code]
+          val savedMsg = if ((state as? TranslationModelState.Downloaded)?.savedInDownloads == true) {
+            "${lang.displayName} saved to ${lang.backupRelativePath} & ready"
+          } else {
+            "${lang.displayName} translation ready offline"
+          }
+          _events.emit(LibraryEvent.ShowToast(savedMsg))
         }.onFailure { err ->
           _events.emit(LibraryEvent.ShowToast(err.message ?: "Translation model download failed"))
         }
@@ -722,11 +745,59 @@ class LibraryViewModel(
     translationModelManager.cancelDownload(languageCode)
   }
 
-  fun deleteTranslateLanguage(languageCode: String) {
-    translationModelManager.deleteModel(languageCode) { result ->
+  fun backupTranslateLanguage(languageCode: String) {
+    translationModelManager.backupDownloadedModel(languageCode) { result ->
       viewModelScope.launch {
         result.onSuccess { lang ->
-          _events.emit(LibraryEvent.ShowToast("Deleted ${lang.displayName} translation model"))
+          _events.emit(LibraryEvent.ShowToast("Backed up ${lang.displayName} to ${lang.backupRelativePath}"))
+        }.onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Could not back up translation pack"))
+        }
+      }
+    }
+  }
+
+  fun restoreSavedTranslateLanguage(languageCode: String) {
+    translationModelManager.restoreSavedBackup(languageCode) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          prefsRepo.updateSelectedTranslateLanguage(lang.code)
+          _events.emit(LibraryEvent.ShowToast("Restored ${lang.displayName} translation pack"))
+        }.onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Could not restore translation backup"))
+        }
+      }
+    }
+  }
+
+  fun restoreTranslateLanguageFromZip(uri: Uri) {
+    viewModelScope.launch {
+      translationModelManager.restoreFromZipUri(uri)
+        .onSuccess { lang ->
+          val state = translationModelManager.modelStates.value[lang.code]
+          if (state is TranslationModelState.Downloaded) {
+            prefsRepo.updateSelectedTranslateLanguage(lang.code)
+            _events.emit(LibraryEvent.ShowToast("Restored ${lang.displayName} translation pack"))
+          } else {
+            _events.emit(LibraryEvent.ShowToast("Saved ${lang.displayName} backup to ${lang.backupRelativePath}"))
+          }
+        }
+        .onFailure { err ->
+          _events.emit(LibraryEvent.ShowToast(err.message ?: "Could not restore translation ZIP"))
+        }
+    }
+  }
+
+  fun deleteTranslateLanguage(languageCode: String, deleteBackup: Boolean = false) {
+    translationModelManager.deleteModel(languageCode, deleteBackupInDownloads = deleteBackup) { result ->
+      viewModelScope.launch {
+        result.onSuccess { lang ->
+          val msg = if (deleteBackup) {
+            "Deleted ${lang.displayName} translation & backup"
+          } else {
+            "Removed ${lang.displayName} cache (backup kept in Downloads)"
+          }
+          _events.emit(LibraryEvent.ShowToast(msg))
         }.onFailure { err ->
           _events.emit(LibraryEvent.ShowToast(err.message ?: "Failed to delete translation model"))
         }
@@ -754,17 +825,25 @@ class LibraryViewModel(
     }
   }
 
+  fun updateRemoveMusicForStt(enabled: Boolean) {
+    viewModelScope.launch {
+      prefsRepo.updateRemoveMusicForStt(enabled)
+    }
+  }
+
   fun refreshStorageOverview() {
     viewModelScope.launch {
       val thumbStats = thumbnailLoader.getCacheStats()
       val (sttCount, sttBytes) = modelManager.getInternalStorageStats()
       val translateCount = translationModelManager.getDownloadedCount()
+      val (_, trBackupBytes) = translationModelManager.getBackupStorageStats()
       _storageOverview.value = StorageOverview(
         thumbnailCount = thumbStats.count,
         thumbnailBytes = thumbStats.sizeBytes,
         sttModelCount = sttCount,
         sttModelBytes = sttBytes,
-        translationModelCount = translateCount
+        translationModelCount = translateCount,
+        translationBackupBytes = trBackupBytes
       )
     }
   }
@@ -777,12 +856,14 @@ class LibraryViewModel(
         val clearedStats: ThumbnailCacheStats = thumbnailLoader.clearAllCaches()
         val (sttCount, sttBytes) = modelManager.getInternalStorageStats()
         val translateCount = translationModelManager.getDownloadedCount()
+        val (_, trBackupBytes) = translationModelManager.getBackupStorageStats()
         _storageOverview.value = StorageOverview(
           thumbnailCount = clearedStats.count,
           thumbnailBytes = clearedStats.sizeBytes,
           sttModelCount = sttCount,
           sttModelBytes = sttBytes,
-          translationModelCount = translateCount
+          translationModelCount = translateCount,
+          translationBackupBytes = trBackupBytes
         )
         _events.emit(LibraryEvent.ShowToast("Thumbnail cache cleared"))
       } finally {
@@ -878,7 +959,7 @@ class LibraryViewModel(
       runCatching { subtitleRepo.buildSrtString(trackId, offset) }
         .onSuccess { (fileName, _) ->
           val export = PendingSrtExport(trackId, fileName, offset)
-          _pendingExport.value = export
+          pendingExport = export
           _events.emit(LibraryEvent.LaunchCreateSrt(export))
         }
         .onFailure {
@@ -888,8 +969,8 @@ class LibraryViewModel(
   }
 
   fun completeExportSrt(targetUri: Uri) {
-    val export = _pendingExport.value ?: return
-    _pendingExport.value = null
+    val export = pendingExport ?: return
+    pendingExport = null
     viewModelScope.launch {
       subtitleRepo.writeSrtToUri(export.trackId, targetUri, export.offsetMs)
         .onSuccess { name -> _events.emit(LibraryEvent.ShowToast("Saved $name")) }
@@ -939,15 +1020,17 @@ class LibraryViewModel(
     direction: SortDirection
   ): List<VideoBrowserItem> {
     if (videos.size <= 1) return videos
-    val sorted = when (order) {
-      SortOrder.TITLE -> videos.sortedBy { it.title.lowercase() }
-      SortOrder.DATE -> videos.sortedBy { it.lastModifiedMs }
-      SortOrder.DURATION -> videos.sortedBy { it.durationMs }
-      SortOrder.SIZE -> videos.sortedBy { it.sizeBytes }
-      SortOrder.TYPE -> videos.sortedWith(compareBy({ it.extension.lowercase() }, { it.title.lowercase() }))
-      SortOrder.PATH -> videos.sortedWith(compareBy({ it.displayPath.lowercase() }, { it.title.lowercase() }))
+    val comparator: Comparator<VideoBrowserItem> = when (order) {
+      SortOrder.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+      SortOrder.DATE -> compareBy { it.lastModifiedMs }
+      SortOrder.DURATION -> compareBy { it.durationMs }
+      SortOrder.SIZE -> compareBy { it.sizeBytes }
+      SortOrder.TYPE -> compareBy<VideoBrowserItem, String>(String.CASE_INSENSITIVE_ORDER) { it.extension }
+        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+      SortOrder.PATH -> compareBy<VideoBrowserItem, String>(String.CASE_INSENSITIVE_ORDER) { it.displayPath }
+        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
     }
-    return if (direction == SortDirection.DESC) sorted.asReversed() else sorted
+    return videos.sortedWith(if (direction == SortDirection.DESC) comparator.reversed() else comparator)
   }
 
   private data class NavSlice(

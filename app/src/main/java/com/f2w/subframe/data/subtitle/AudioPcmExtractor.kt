@@ -23,6 +23,7 @@ object AudioPcmExtractor {
     videoUri: Uri,
     chunkBytes: Int = DEFAULT_CHUNK_BYTES,
     enhanceAudio: Boolean = false,
+    removeMusic: Boolean = false,
     onPcmChunk: suspend (chunk: ByteArray, length: Int, progress: Float, endTimeSec: Double) -> Unit
   ) {
     val extractor = MediaExtractor()
@@ -81,15 +82,57 @@ object AudioPcmExtractor {
       var currentGain = 1.0
       var envPeak = 0.15
 
+      // Vocal isolation / music reduction state
+      val vocalIso = if (removeMusic) VocalIsolationState() else null
+      val speechHpf = if (removeMusic) BiquadFilter.highPass(TARGET_SAMPLE_RATE.toDouble(), 130.0) else null
+      val speechLpf = if (removeMusic) BiquadFilter.lowPass(TARGET_SAMPLE_RATE.toDouble(), 4800.0) else null
+      var musicGateEnv = 0.0
+      var noiseFloorEnv = 0.02
+      var musicGateGain = 1.0
+
       fun conditionSample(raw: Double): Double {
-        if (!enhanceAudio) return raw
-        // High-pass filter (~15 Hz–80 Hz rumble/hum removal at 16 kHz)
-        val filtered = raw - hpPrevIn + 0.985 * hpPrevOut
-        hpPrevIn = raw
-        hpPrevOut = filtered
+        var signal = raw
+        if (removeMusic && speechHpf != null && speechLpf != null) {
+          // Attenuate bass/kick drums (<130 Hz) and bright cymbals/synths (>4.8 kHz)
+          signal = speechLpf.process(speechHpf.process(signal))
+
+          // Gentle noise/music bed expander to quiet steady background score between phrases
+          val mag = kotlin.math.abs(signal)
+          musicGateEnv = if (mag > musicGateEnv) {
+            musicGateEnv * 0.990 + mag * 0.010
+          } else {
+            musicGateEnv * 0.9994 + mag * 0.0006
+          }
+          // Slowly track the lower background energy floor
+          if (musicGateEnv < noiseFloorEnv) {
+            noiseFloorEnv = noiseFloorEnv * 0.998 + musicGateEnv * 0.002
+          } else {
+            noiseFloorEnv = noiseFloorEnv * 0.99998 + musicGateEnv * 0.00002
+          }
+          val gateThreshold = (noiseFloorEnv * 2.1).coerceIn(0.008, 0.09)
+          val targetGate = if (musicGateEnv >= gateThreshold) {
+            1.0
+          } else {
+            (musicGateEnv / gateThreshold).coerceIn(0.22, 1.0)
+          }
+          musicGateGain = if (targetGate > musicGateGain) {
+            musicGateGain * 0.985 + targetGate * 0.015
+          } else {
+            musicGateGain * 0.999 + targetGate * 0.001
+          }
+          signal *= musicGateGain
+        } else if (enhanceAudio) {
+          // High-pass filter (~15 Hz–80 Hz rumble/hum removal at 16 kHz)
+          val filtered = signal - hpPrevIn + 0.985 * hpPrevOut
+          hpPrevIn = signal
+          hpPrevOut = filtered
+          signal = filtered
+        } else {
+          return signal
+        }
 
         // Smooth envelope follower for quiet-dialogue lift without blowing up silence
-        val mag = kotlin.math.abs(filtered)
+        val mag = kotlin.math.abs(signal)
         envPeak = if (mag > envPeak) {
           envPeak * 0.992 + mag * 0.008
         } else {
@@ -101,7 +144,7 @@ object AudioPcmExtractor {
           1.0
         }
         currentGain = currentGain * 0.998 + desiredGain * 0.002
-        return (filtered * currentGain).coerceIn(-0.99, 0.99)
+        return (signal * currentGain).coerceIn(-0.99, 0.99)
       }
 
       suspend fun pushResampledSample(sample: Double, progress: Float) {
@@ -169,7 +212,13 @@ object AudioPcmExtractor {
             if (outBuffer != null && bufferInfo.size > 0) {
               outBuffer.position(bufferInfo.offset)
               outBuffer.limit(bufferInfo.offset + bufferInfo.size)
-              val monoSamples = decodeMonoFloats(outBuffer, channelCount, pcmEncoding)
+              val monoSamples = decodeMonoFloats(
+                buffer = outBuffer,
+                channelCount = channelCount,
+                pcmEncoding = pcmEncoding,
+                sampleRate = inputSampleRate,
+                vocalIso = vocalIso
+              )
               val ratio = inputSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
 
               if (ratio == 1.0) {
@@ -229,34 +278,125 @@ object AudioPcmExtractor {
   private fun decodeMonoFloats(
     buffer: ByteBuffer,
     channelCount: Int,
-    pcmEncoding: Int
+    pcmEncoding: Int,
+    sampleRate: Int,
+    vocalIso: VocalIsolationState?
   ): DoubleArray {
     val channels = channelCount.coerceAtLeast(1)
     val ordered = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
-    return if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-      val floatCount = ordered.remaining() / 4
-      val frameCount = floatCount / channels
-      val out = DoubleArray(frameCount)
-      for (f in 0 until frameCount) {
+    val isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT
+    val sampleCount = if (isFloat) ordered.remaining() / 4 else ordered.remaining() / 2
+    val frameCount = sampleCount / channels
+    val out = DoubleArray(frameCount)
+    val useCenterIsolation = vocalIso != null && channels >= 2
+
+    val attackAlpha = kotlin.math.exp(-1.0 / (sampleRate.coerceAtLeast(8000) * 0.008))
+    val releaseAlpha = kotlin.math.exp(-1.0 / (sampleRate.coerceAtLeast(8000) * 0.090))
+
+    for (f in 0 until frameCount) {
+      if (!useCenterIsolation) {
         var sum = 0.0
         for (c in 0 until channels) {
-          sum += ordered.float.toDouble()
+          sum += if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
         }
         out[f] = (sum / channels).coerceIn(-1.0, 1.0)
-      }
-      out
-    } else {
-      val shortCount = ordered.remaining() / 2
-      val frameCount = shortCount / channels
-      val out = DoubleArray(frameCount)
-      for (f in 0 until frameCount) {
-        var sum = 0.0
-        for (c in 0 until channels) {
-          sum += ordered.short.toDouble() / 32768.0
+      } else {
+        // Stereo/surround Mid-Side vocal isolation: speech is predominantly centered
+        // (mid / C channel) while stereo music & ambient beds live heavily in sides.
+        val ch0 = if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
+        val ch1 = if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
+        var center = 0.5 * (ch0 + ch1)
+        var sideEnergy = kotlin.math.abs(0.5 * (ch0 - ch1))
+        if (channels >= 6) {
+          // Standard 5.1 layout: FL(0), FR(1), C(2), LFE(3), SL(4), SR(5)
+          val cSample = if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
+          // Skip LFE(3) to strip bass rumble
+          if (isFloat) ordered.float else ordered.short
+          val sl = if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
+          val sr = if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
+          for (extra in 6 until channels) {
+            if (isFloat) ordered.float else ordered.short
+          }
+          // Heavily favor dedicated center dialogue channel while folding surround into side energy
+          center = cSample * 0.8 + center * 0.2
+          sideEnergy += 0.5 * (kotlin.math.abs(sl) + kotlin.math.abs(sr))
+        } else if (channels > 2) {
+          for (extra in 2 until channels) {
+            val s = if (isFloat) ordered.float.toDouble() else ordered.short.toDouble() / 32768.0
+            sideEnergy += kotlin.math.abs(s) / (channels - 2)
+          }
         }
-        out[f] = (sum / channels).coerceIn(-1.0, 1.0)
+        val midMag = kotlin.math.abs(center)
+        vocalIso!!.envMid = if (midMag > vocalIso.envMid) {
+          vocalIso.envMid * attackAlpha + midMag * (1.0 - attackAlpha)
+        } else {
+          vocalIso.envMid * releaseAlpha + midMag * (1.0 - releaseAlpha)
+        }
+        vocalIso.envSide = if (sideEnergy > vocalIso.envSide) {
+          vocalIso.envSide * attackAlpha + sideEnergy * (1.0 - attackAlpha)
+        } else {
+          vocalIso.envSide * releaseAlpha + sideEnergy * (1.0 - releaseAlpha)
+        }
+        val ratio = vocalIso.envSide / (vocalIso.envMid + vocalIso.envSide + 1e-5)
+        val mask = (1.0 - 0.86 * ratio * ratio).coerceIn(0.16, 1.0)
+        vocalIso.gain = vocalIso.gain * 0.96 + mask * 0.04
+        out[f] = (center * vocalIso.gain).coerceIn(-1.0, 1.0)
       }
-      out
+    }
+    return out
+  }
+
+  private class VocalIsolationState {
+    var envMid: Double = 0.0
+    var envSide: Double = 0.0
+    var gain: Double = 1.0
+  }
+
+  private class BiquadFilter(
+    private val b0: Double,
+    private val b1: Double,
+    private val b2: Double,
+    private val a1: Double,
+    private val a2: Double
+  ) {
+    private var z1 = 0.0
+    private var z2 = 0.0
+
+    fun process(x: Double): Double {
+      val y = b0 * x + z1
+      z1 = b1 * x - a1 * y + z2
+      z2 = b2 * x - a2 * y
+      return y
+    }
+
+    companion object {
+      private const val BUTTERWORTH_Q = 0.70710678
+
+      fun highPass(sampleRate: Double, cutoffHz: Double): BiquadFilter {
+        val omega = 2.0 * Math.PI * cutoffHz / sampleRate
+        val sinW = kotlin.math.sin(omega)
+        val cosW = kotlin.math.cos(omega)
+        val alpha = sinW / (2.0 * BUTTERWORTH_Q)
+        val a0 = 1.0 + alpha
+        val b0 = (1.0 + cosW) * 0.5 / a0
+        val b1 = -(1.0 + cosW) / a0
+        val a1 = -2.0 * cosW / a0
+        val a2 = (1.0 - alpha) / a0
+        return BiquadFilter(b0, b1, b0, a1, a2)
+      }
+
+      fun lowPass(sampleRate: Double, cutoffHz: Double): BiquadFilter {
+        val omega = 2.0 * Math.PI * cutoffHz / sampleRate
+        val sinW = kotlin.math.sin(omega)
+        val cosW = kotlin.math.cos(omega)
+        val alpha = sinW / (2.0 * BUTTERWORTH_Q)
+        val a0 = 1.0 + alpha
+        val b0 = (1.0 - cosW) * 0.5 / a0
+        val b1 = (1.0 - cosW) / a0
+        val a1 = -2.0 * cosW / a0
+        val a2 = (1.0 - alpha) / a0
+        return BiquadFilter(b0, b1, b0, a1, a2)
+      }
     }
   }
 }

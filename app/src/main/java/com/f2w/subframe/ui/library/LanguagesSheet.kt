@@ -91,7 +91,7 @@ enum class LanguagesSheetTab(val label: String) {
 private sealed interface DeleteLanguagePrompt {
   data object None : DeleteLanguagePrompt
   data class Speech(val language: SttLanguage, val hasBackup: Boolean) : DeleteLanguagePrompt
-  data class Translate(val language: TranslationLanguage) : DeleteLanguagePrompt
+  data class Translate(val language: TranslationLanguage, val hasBackup: Boolean) : DeleteLanguagePrompt
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,7 +111,10 @@ fun LanguagesSheet(
   onSelectTranslateLanguage: (String) -> Unit,
   onDownloadTranslateLanguage: (String) -> Unit,
   onCancelTranslateDownload: (String) -> Unit,
-  onDeleteTranslateLanguage: (String) -> Unit,
+  onBackupTranslateLanguage: (String) -> Unit,
+  onRestoreSavedTranslateLanguage: (String) -> Unit,
+  onRestoreTranslateFromZipClick: () -> Unit,
+  onDeleteTranslateLanguage: (code: String, deleteBackup: Boolean) -> Unit,
   onDismiss: () -> Unit
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -132,7 +135,7 @@ fun LanguagesSheet(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 2.dp),
+          .padding(horizontal = 20.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Icon(
@@ -246,9 +249,9 @@ fun LanguagesSheet(
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 430.dp),
-          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-          verticalArrangement = Arrangement.spacedBy(7.dp)
+            .heightIn(max = 440.dp),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           items(
             items = SttLanguageCatalog.languages,
@@ -275,37 +278,52 @@ fun LanguagesSheet(
           }
         }
       } else {
-        // Translate (ML Kit) manual download info banner
+        // Translate (ML Kit) durable backup folder banner + Restore action
         Surface(
-          shape = RoundedCornerShape(12.dp),
+          shape = RoundedCornerShape(14.dp),
           color = CyanMuted.copy(alpha = 0.35f),
           border = BorderStroke(0.75.dp, ElectricCyan.copy(alpha = 0.45f)),
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Icon(
-              imageVector = Icons.Rounded.Translate,
+              imageVector = Icons.Rounded.FolderZip,
               contentDescription = null,
               tint = ElectricCyan,
-              modifier = Modifier.size(19.dp)
+              modifier = Modifier.size(20.dp)
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "On-device subtitle translation",
+                text = "Saved to Download/SubFrame/translations/<lang>",
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                 color = MaterialTheme.colorScheme.onSurface
               )
+              Spacer(Modifier.height(2.dp))
               Text(
-                text = "Download both source and target languages (~30 MB each) manually. Stored by Google ML Kit.",
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
+                text = "Separate backup folder kept safe if you uninstall SubFrame.",
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
                 color = TextSecondary
               )
+            }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+              onClick = onRestoreTranslateFromZipClick,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+              modifier = Modifier
+                .height(48.dp)
+                .testTag("restore_translate_zip_button")
+            ) {
+              Icon(Icons.Rounded.Restore, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Restore", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
           }
         }
@@ -313,9 +331,9 @@ fun LanguagesSheet(
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 430.dp),
-          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-          verticalArrangement = Arrangement.spacedBy(7.dp)
+            .heightIn(max = 440.dp),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           items(
             items = TranslationLanguageCatalog.languages,
@@ -331,7 +349,13 @@ fun LanguagesSheet(
               onSelectTarget = { onSelectTranslateLanguage(lang.code) },
               onDownload = { onDownloadTranslateLanguage(lang.code) },
               onCancel = { onCancelTranslateDownload(lang.code) },
-              onRequestDelete = { deletePrompt = DeleteLanguagePrompt.Translate(lang) }
+              onBackup = { onBackupTranslateLanguage(lang.code) },
+              onRestoreSaved = { onRestoreSavedTranslateLanguage(lang.code) },
+              onRequestDelete = {
+                val hasBackup = (state as? TranslationModelState.Downloaded)?.savedInDownloads == true ||
+                  state is TranslationModelState.SavedInDownloads
+                deletePrompt = DeleteLanguagePrompt.Translate(lang, hasBackup)
+              }
             )
           }
         }
@@ -395,23 +419,42 @@ fun LanguagesSheet(
         title = { Text("Delete ${deleteTrTarget.displayName} translation?") },
         text = {
           Text(
-            text = "Frees ~${deleteTrTarget.approxSizeMb} MB. You can manually download it again anytime.",
+            text = if (prompt.hasBackup) {
+              "Remove only ML Kit's internal cache to keep your backup in ${deleteTrTarget.backupRelativePath}, or delete both."
+            } else {
+              "Frees ~${deleteTrTarget.approxSizeMb} MB. You can manually download it again anytime."
+            },
             color = TextSecondary
           )
         },
         confirmButton = {
           TextButton(
             onClick = {
-              onDeleteTranslateLanguage(deleteTrTarget.code)
+              onDeleteTranslateLanguage(deleteTrTarget.code, false)
               deletePrompt = DeleteLanguagePrompt.None
             }
           ) {
-            Text("Delete", color = CinemaError)
+            Text(
+              if (prompt.hasBackup) "Keep Backup" else "Delete",
+              color = if (prompt.hasBackup) ElectricCyan else CinemaError
+            )
           }
         },
         dismissButton = {
-          TextButton(onClick = { deletePrompt = DeleteLanguagePrompt.None }) {
-            Text("Cancel", color = TextSecondary)
+          Row {
+            if (prompt.hasBackup) {
+              TextButton(
+                onClick = {
+                  onDeleteTranslateLanguage(deleteTrTarget.code, true)
+                  deletePrompt = DeleteLanguagePrompt.None
+                }
+              ) {
+                Text("Delete Both", color = CinemaError)
+              }
+            }
+            TextButton(onClick = { deletePrompt = DeleteLanguagePrompt.None }) {
+              Text("Cancel", color = TextSecondary)
+            }
           }
         }
       )
@@ -427,11 +470,12 @@ private fun TranslationLanguageRow(
   onSelectTarget: () -> Unit,
   onDownload: () -> Unit,
   onCancel: () -> Unit,
+  onBackup: () -> Unit,
+  onRestoreSaved: () -> Unit,
   onRequestDelete: () -> Unit
 ) {
-  val isDownloaded = state is TranslationModelState.Downloaded
   Surface(
-    shape = RoundedCornerShape(12.dp),
+    shape = RoundedCornerShape(14.dp),
     color = if (isTarget) CyanMuted.copy(alpha = 0.42f) else SlateSurface,
     border = BorderStroke(
       width = if (isTarget) 1.dp else 0.75.dp,
@@ -439,34 +483,34 @@ private fun TranslationLanguageRow(
     ),
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(14.dp))
       .clickable(onClick = onSelectTarget)
       .testTag("tr_language_row_${language.code}")
   ) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(9.dp),
         color = if (isTarget) ElectricCyan else SlateElevated,
-        modifier = Modifier.width(44.dp)
+        modifier = Modifier.width(46.dp)
       ) {
         Box(
-          modifier = Modifier.padding(vertical = 6.dp),
+          modifier = Modifier.padding(vertical = 8.dp),
           contentAlignment = Alignment.Center
         ) {
           Text(
             text = language.shortTag,
-            style = MonoTimeStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+            style = MonoTimeStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
             color = if (isTarget) OnElectricCyan else ElectricCyan,
             maxLines = 1
           )
         }
       }
-      Spacer(Modifier.width(10.dp))
+      Spacer(Modifier.width(12.dp))
       Column(modifier = Modifier.weight(1f)) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -474,7 +518,7 @@ private fun TranslationLanguageRow(
         ) {
           Text(
             text = language.displayName,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -494,9 +538,20 @@ private fun TranslationLanguageRow(
             }
           }
         }
+        Spacer(Modifier.height(2.dp))
         val subtitle = when (state) {
-          TranslationModelState.Downloaded -> "${language.nativeName} · Downloaded offline"
+          is TranslationModelState.Downloaded -> {
+            if (state.savedInDownloads) {
+              "${language.nativeName} · Backed up in ${language.backupRelativePath}"
+            } else {
+              "${language.nativeName} · Ready offline"
+            }
+          }
+          is TranslationModelState.SavedInDownloads -> {
+            "${language.nativeName} · Saved in ${language.backupRelativePath} (${formatMb(state.sizeBytes)})"
+          }
           TranslationModelState.Downloading -> "${language.nativeName} · Downloading model…"
+          TranslationModelState.BackingUp -> "${language.nativeName} · Syncing backup…"
           is TranslationModelState.Error -> state.message
           TranslationModelState.NotDownloaded -> "${language.nativeName} · ~${language.approxSizeMb} MB"
         }
@@ -504,9 +559,10 @@ private fun TranslationLanguageRow(
           text = subtitle,
           style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
           color = when (state) {
-            TranslationModelState.Downloaded -> CinemaSuccess
+            is TranslationModelState.Downloaded -> CinemaSuccess
+            is TranslationModelState.SavedInDownloads -> ElectricCyan
             is TranslationModelState.Error -> CinemaError
-            TranslationModelState.Downloading -> ElectricCyan
+            TranslationModelState.Downloading, TranslationModelState.BackingUp -> ElectricCyan
             TranslationModelState.NotDownloaded -> TextSecondary
           },
           maxLines = 2,
@@ -515,14 +571,28 @@ private fun TranslationLanguageRow(
       }
 
       when (state) {
-        TranslationModelState.Downloaded -> {
+        is TranslationModelState.Downloaded -> {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isTarget) {
+            if (!state.savedInDownloads) {
+              IconButton(
+                onClick = onBackup,
+                modifier = Modifier.testTag("backup_tr_lang_${language.code}")
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.SaveAlt,
+                  contentDescription = "Back up ${language.displayName} to Downloads",
+                  tint = ElectricCyan,
+                  modifier = Modifier.size(19.dp)
+                )
+              }
+            } else if (isTarget) {
               Icon(
                 imageVector = Icons.Rounded.CheckCircle,
                 contentDescription = "Active target language",
                 tint = ElectricCyan,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier
+                  .padding(horizontal = 6.dp)
+                  .size(20.dp)
               )
             } else {
               TextButton(
@@ -546,18 +616,48 @@ private fun TranslationLanguageRow(
           }
         }
 
-        TranslationModelState.Downloading -> {
+        is TranslationModelState.SavedInDownloads -> {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+              onClick = onRestoreSaved,
+              colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OnElectricCyan),
+              shape = RoundedCornerShape(10.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+              modifier = Modifier
+                .height(48.dp)
+                .testTag("restore_saved_tr_lang_${language.code}")
+            ) {
+              Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(15.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Restore", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = onRequestDelete) {
+              Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete saved ${language.displayName}",
+                tint = TextSecondary,
+                modifier = Modifier.size(18.dp)
+              )
+            }
+          }
+        }
+
+        TranslationModelState.Downloading, TranslationModelState.BackingUp -> {
           Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(
               modifier = Modifier.size(18.dp),
               color = ElectricCyan,
               strokeWidth = 2.dp
             )
-            IconButton(
-              onClick = onCancel,
-              modifier = Modifier.testTag("cancel_tr_download_${language.code}")
-            ) {
-              Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel), tint = CinemaError)
+            if (state is TranslationModelState.Downloading) {
+              IconButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_tr_download_${language.code}")
+              ) {
+                Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel), tint = CinemaError)
+              }
+            } else {
+              Spacer(Modifier.width(12.dp))
             }
           }
         }
@@ -565,7 +665,7 @@ private fun TranslationLanguageRow(
         TranslationModelState.NotDownloaded, is TranslationModelState.Error -> {
           OutlinedButton(
             onClick = onDownload,
-            shape = RoundedCornerShape(9.dp),
+            shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
             modifier = Modifier

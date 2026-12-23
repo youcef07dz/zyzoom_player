@@ -42,19 +42,12 @@ class OfflineSttEngine(
   @Volatile
   private var cachedModelLang: String? = null
 
-  fun startEnglishTranscription(
-    videoUri: String,
-    videoTitle: String,
-    mode: TranscriptionMode = TranscriptionMode.ACCURATE
-  ) {
-    startTranscription(videoUri, videoTitle, "en", mode)
-  }
-
   fun startTranscription(
     videoUri: String,
     videoTitle: String,
     languageCode: String,
-    mode: TranscriptionMode = TranscriptionMode.ACCURATE
+    mode: TranscriptionMode = TranscriptionMode.ACCURATE,
+    removeMusic: Boolean = false
   ) {
     // Auto-upgrade English to downloaded HD model in Accurate mode when available
     val effectiveCode = if (mode == TranscriptionMode.ACCURATE &&
@@ -115,7 +108,8 @@ class OfflineSttEngine(
           context = context,
           videoUri = Uri.parse(videoUri),
           chunkBytes = if (isFast) AudioPcmExtractor.FAST_CHUNK_BYTES else AudioPcmExtractor.DEFAULT_CHUNK_BYTES,
-          enhanceAudio = !isFast
+          enhanceAudio = !isFast,
+          removeMusic = removeMusic
         ) { chunk, length, progress, endTimeSec ->
           val activeRecognizer = recognizer ?: return@streamAs16kMonoPcm
           val endMs = (endTimeSec * 1000.0).toLong().coerceAtLeast(lastAudioTimeMs)

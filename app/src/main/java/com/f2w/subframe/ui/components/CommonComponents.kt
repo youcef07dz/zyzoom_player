@@ -1,11 +1,6 @@
 package com.f2w.subframe.ui.components
 
 import android.graphics.Bitmap
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -84,12 +78,7 @@ fun VideoThumbnail(
   }
 
   Box(
-    modifier = modifier
-      .background(
-        Brush.linearGradient(
-          colors = listOf(SlateElevated, SlateSurface)
-        )
-      ),
+    modifier = modifier.background(SlateElevated),
     contentAlignment = Alignment.Center
   ) {
     val currentBitmap = bitmap
@@ -155,29 +144,23 @@ fun TranscriptionStatusBanner(
   onOpenCompleted: (String, String) -> Unit,
   modifier: Modifier = Modifier
 ) {
-  val visible = state !is TranscriptionState.Idle
-  AnimatedVisibility(
-    visible = visible,
-    enter = slideInVertically { it } + fadeIn(),
-    exit = slideOutVertically { it } + fadeOut(),
+  if (state is TranscriptionState.Idle) return
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = SlateElevated.copy(alpha = 0.96f),
+    border = BorderStroke(
+      width = 1.dp,
+      color = when (state) {
+        is TranscriptionState.Error -> CinemaError.copy(alpha = 0.6f)
+        is TranscriptionState.Completed -> CinemaSuccess.copy(alpha = 0.6f)
+        else -> ElectricCyan.copy(alpha = 0.5f)
+      }
+    ),
     modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp, vertical = 8.dp)
+      .testTag("transcription_status_banner")
   ) {
-    Surface(
-      shape = RoundedCornerShape(16.dp),
-      color = SlateElevated.copy(alpha = 0.96f),
-      border = BorderStroke(
-        width = 1.dp,
-        color = when (state) {
-          is TranscriptionState.Error -> CinemaError.copy(alpha = 0.6f)
-          is TranscriptionState.Completed -> CinemaSuccess.copy(alpha = 0.6f)
-          else -> ElectricCyan.copy(alpha = 0.5f)
-        }
-      ),
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 8.dp)
-        .testTag("transcription_status_banner")
-    ) {
       when (state) {
         is TranscriptionState.PreparingModel -> {
           Row(
@@ -349,5 +332,4 @@ fun TranscriptionStatusBanner(
         TranscriptionState.Idle -> Unit
       }
     }
-  }
 }

@@ -82,9 +82,10 @@ data class StorageOverview(
   val thumbnailBytes: Long = 0L,
   val sttModelCount: Int = 0,
   val sttModelBytes: Long = 0L,
-  val translationModelCount: Int = 0
+  val translationModelCount: Int = 0,
+  val translationBackupBytes: Long = 0L
 ) {
-  val totalMeasuredBytes: Long get() = thumbnailBytes + sttModelBytes
+  val totalMeasuredBytes: Long get() = thumbnailBytes + sttModelBytes + translationBackupBytes
 }
 
 @Immutable
@@ -102,6 +103,7 @@ data class SubtitleStylePrefs(
   val selectedSttLanguageCode: String = "en",
   val selectedTranslateLanguageCode: String = "ar",
   val transcriptionMode: TranscriptionMode = TranscriptionMode.ACCURATE,
+  val removeMusicForStt: Boolean = false,
   val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.AUTO,
   val volumeBoostPercent: Int = 100,
   val dualSubtitlesEnabled: Boolean = false,

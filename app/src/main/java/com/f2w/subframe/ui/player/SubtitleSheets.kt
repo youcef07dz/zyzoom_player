@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -134,6 +136,7 @@ fun SubtitleControlSheet(
   onBottomMarginPreview: (Float) -> Unit,
   onBottomMarginCommit: (Float) -> Unit,
   onTranscriptionModeChange: (TranscriptionMode) -> Unit,
+  onRemoveMusicForSttChange: (Boolean) -> Unit,
   onToggleDualSubtitles: (Boolean) -> Unit,
   onSelectSecondaryTrack: (Long?) -> Unit,
   onSeekToCue: (Long) -> Unit
@@ -192,6 +195,7 @@ fun SubtitleControlSheet(
             onDismiss()
           },
           onTranscriptionModeChange = onTranscriptionModeChange,
+          onRemoveMusicForSttChange = onRemoveMusicForSttChange,
           onOpenLanguages = onOpenLanguages,
           onOpenTranslateLanguages = onOpenTranslateLanguages,
           onTranslateToArabic = onTranslateToArabic,
@@ -239,6 +243,7 @@ private fun TracksTabContent(
   onSelectTrack: (Long?) -> Unit,
   onGenerateEnglish: () -> Unit,
   onTranscriptionModeChange: (TranscriptionMode) -> Unit,
+  onRemoveMusicForSttChange: (Boolean) -> Unit,
   onOpenLanguages: () -> Unit,
   onOpenTranslateLanguages: () -> Unit,
   onTranslateToArabic: (Long?) -> Unit,
@@ -302,6 +307,53 @@ private fun TracksTabContent(
               )
             }
           }
+        }
+      }
+    }
+
+    // Option checkbox to suppress stereo/background music for cleaner speech-to-text
+    Surface(
+      shape = RoundedCornerShape(10.dp),
+      color = SlateSurface,
+      border = BorderStroke(0.5.dp, HairlineBorder),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .clickable { onRemoveMusicForSttChange(!uiState.prefs.removeMusicForStt) }
+          .padding(horizontal = 4.dp, vertical = 4.dp)
+          .testTag("player_remove_music_row"),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Checkbox(
+          checked = uiState.prefs.removeMusicForStt,
+          onCheckedChange = onRemoveMusicForSttChange,
+          colors = CheckboxDefaults.colors(
+            checkedColor = ElectricCyan,
+            checkmarkColor = OledBlack,
+            uncheckedColor = TextSecondary
+          ),
+          modifier = Modifier.testTag("player_remove_music_checkbox")
+        )
+        Spacer(Modifier.width(4.dp))
+        Column(
+          modifier = Modifier
+            .weight(1f)
+            .padding(end = 8.dp)
+        ) {
+          Text(
+            text = stringResource(R.string.settings_remove_music),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Medium
+          )
+          Text(
+            text = stringResource(R.string.settings_remove_music_desc),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+            color = TextSecondary
+          )
         }
       }
     }
@@ -938,7 +990,7 @@ private fun TranscriptTabContent(
 
   LaunchedEffect(activeIndex) {
     if (activeIndex >= 0) {
-      listState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
+      listState.scrollToItem((activeIndex - 1).coerceAtLeast(0))
     }
   }
 

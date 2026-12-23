@@ -153,26 +153,30 @@ class BackgroundPlaybackService : Service() {
     attachedPlayer?.removeListener(playerListener)
     attachedPlayer = null
     PlaybackSessionHolder.releaseAndClear()
-    stopForeground(STOP_FOREGROUND_REMOVE)
+    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
     stopSelf()
   }
 
   private fun startForegroundWithNotification(notification: Notification) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    }.onFailure {
+      stopSelf()
     }
   }
 
   private fun updateNotification() {
     val player = attachedPlayer ?: return
     val manager = getSystemService(NotificationManager::class.java) ?: return
-    manager.notify(NOTIFICATION_ID, buildNotification(player))
+    runCatching { manager.notify(NOTIFICATION_ID, buildNotification(player)) }
   }
 
   private fun buildNotification(player: ExoPlayer): Notification {

@@ -163,19 +163,21 @@ fun FolderRowCard(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-          val countParts = buildList {
-            if (folder.videoCount > 0 || folder.subfolderCount == 0) {
-              add("${folder.videoCount} ${if (folder.videoCount == 1) "vid" else "vids"}")
-            }
-            if (folder.subfolderCount > 0) {
-              add("${folder.subfolderCount} ${if (folder.subfolderCount == 1) "dir" else "dirs"}")
-            }
-            if (folder.totalSizeBytes > 0) {
-              add(Formatters.formatFileSize(folder.totalSizeBytes))
-            }
+          val countLabel = remember(folder.videoCount, folder.subfolderCount, folder.totalSizeBytes) {
+            buildList {
+              if (folder.videoCount > 0 || folder.subfolderCount == 0) {
+                add("${folder.videoCount} ${if (folder.videoCount == 1) "vid" else "vids"}")
+              }
+              if (folder.subfolderCount > 0) {
+                add("${folder.subfolderCount} ${if (folder.subfolderCount == 1) "dir" else "dirs"}")
+              }
+              if (folder.totalSizeBytes > 0) {
+                add(Formatters.formatFileSize(folder.totalSizeBytes))
+              }
+            }.joinToString(" · ")
           }
           Text(
-            text = countParts.joinToString(" · "),
+            text = countLabel,
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             maxLines = 1,
@@ -679,9 +681,10 @@ fun SubtitleLibraryCard(
           }
         }
         Spacer(Modifier.width(10.dp))
+        val displayTitle = remember(track.videoTitle) { track.videoTitle.substringBeforeLast('.') }
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = track.videoTitle.substringBeforeLast('.'),
+            text = displayTitle,
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 17.sp),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,

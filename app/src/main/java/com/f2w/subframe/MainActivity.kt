@@ -2,9 +2,7 @@ package com.f2w.subframe
 
 import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
-import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -14,11 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +27,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.f2w.subframe.data.model.AppLanguage
 import com.f2w.subframe.data.model.FolderBrowserItem
-import com.f2w.subframe.data.model.SubtitleStylePrefs
 import com.f2w.subframe.data.repository.MediaLibraryRepository
 import com.f2w.subframe.ui.library.LanguagesSheet
 import com.f2w.subframe.ui.library.LanguagesSheetTab
@@ -49,7 +41,8 @@ import com.f2w.subframe.ui.player.PlayerScreen
 import com.f2w.subframe.ui.player.PlayerViewModel
 import com.f2w.subframe.ui.theme.SubFrameTheme
 import com.f2w.subframe.util.AppSecurity
-import java.util.Locale
+import com.f2w.subframe.util.LocalePrefs
+import com.f2w.subframe.util.findActivity
 
 private sealed interface AppRoute {
   data object Library : AppRoute
@@ -71,6 +64,10 @@ private sealed interface PinPromptState {
 }
 
 class MainActivity : ComponentActivity() {
+  override fun attachBaseContext(newBase: Context) {
+    super.attachBaseContext(LocalePrefs.wrapContextWithLocale(newBase))
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -79,37 +76,23 @@ class MainActivity : ComponentActivity() {
     val initialExternalUri = if (intent?.action == Intent.ACTION_VIEW) {
       intent?.data?.toString()
     } else null
+    val activeLocale = LocalePrefs.getSavedLanguage(this)
 
     setContent {
-      val baseContext = LocalContext.current
-      val rootPrefs by app.preferencesRepository.prefsFlow.collectAsStateWithLifecycle(
-        initialValue = SubtitleStylePrefs()
-      )
-      val localizedContext = remember(baseContext, rootPrefs.appLanguage) {
-        if (rootPrefs.appLanguage == AppLanguage.SYSTEM) {
-          baseContext
-        } else {
-          val locale = Locale.forLanguageTag(rootPrefs.appLanguage.tag)
-          val config = Configuration(baseContext.resources.configuration)
-          config.setLocale(locale)
-          config.setLayoutDirection(locale)
-          baseContext.createConfigurationContext(config)
-        }
-      }
-      val layoutDirection = when (rootPrefs.appLanguage) {
+      val layoutDirection = when (activeLocale) {
         AppLanguage.AR -> LayoutDirection.Rtl
         AppLanguage.EN -> LayoutDirection.Ltr
         AppLanguage.SYSTEM -> LocalLayoutDirection.current
       }
 
       CompositionLocalProvider(
-        LocalContext provides localizedContext,
         LocalLayoutDirection provides layoutDirection
       ) {
         SubFrameTheme {
           SubFrameRoot(
             app = app,
             hostActivity = this@MainActivity,
+            activeLocale = activeLocale,
             initialExternalUri = initialExternalUri
           )
         }
@@ -118,16 +101,11 @@ class MainActivity : ComponentActivity() {
   }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-  is Activity -> this
-  is ContextWrapper -> baseContext.findActivity()
-  else -> null
-}
-
 @Composable
 private fun SubFrameRoot(
   app: SubFrameApp,
   hostActivity: Activity,
+  activeLocale: AppLanguage,
   initialExternalUri: String?
 ) {
   val context = LocalContext.current
@@ -200,13 +178,23 @@ private fun SubFrameRoot(
     if (uri != null) libraryViewModel.restoreLanguageFromZip(uri)
   }
 
+  val restoreTranslateZipLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+  ) { uri: Uri? ->
+    if (uri != null) libraryViewModel.restoreTranslateLanguageFromZip(uri)
+  }
+
   LaunchedEffect(libraryViewModel) {
     libraryViewModel.events.collect { event ->
       when (event) {
         is LibraryEvent.ShowToast -> Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
         is LibraryEvent.LaunchPlayer -> route = AppRoute.Player(event.videoUri, event.videoTitle)
-        is LibraryEvent.LaunchShareIntent -> context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
-        is LibraryEvent.LaunchCreateSrt -> exportLibrarySrtLauncher.launch(event.export.suggestedFileName)
+        is LibraryEvent.LaunchShareIntent -> runCatching {
+          context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
+        }
+        is LibraryEvent.LaunchCreateSrt -> runCatching {
+          exportLibrarySrtLauncher.launch(event.export.suggestedFileName)
+        }
       }
     }
   }
@@ -237,14 +225,7 @@ private fun SubFrameRoot(
     }
   }
 
-  AnimatedContent(
-    targetState = route,
-    transitionSpec = {
-      fadeIn(tween(150)) togetherWith fadeOut(tween(120))
-    },
-    label = "root_screen_transition"
-  ) { activeRoute ->
-    when (activeRoute) {
+  when (val activeRoute = route) {
       is AppRoute.Player -> {
         val playerViewModel: PlayerViewModel = viewModel(
           key = activeRoute.videoUri,
@@ -281,8 +262,12 @@ private fun SubFrameRoot(
           playerViewModel.events.collect { event ->
             when (event) {
               is PlayerEvent.ShowToast -> Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
-              is PlayerEvent.LaunchCreateSrt -> exportPlayerSrtLauncher.launch(event.export.suggestedFileName)
-              is PlayerEvent.LaunchShareIntent -> context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
+              is PlayerEvent.LaunchCreateSrt -> runCatching {
+                exportPlayerSrtLauncher.launch(event.export.suggestedFileName)
+              }
+              is PlayerEvent.LaunchShareIntent -> runCatching {
+                context.startActivity(Intent.createChooser(event.intent, "Share subtitles"))
+              }
             }
           }
         }
@@ -300,7 +285,7 @@ private fun SubFrameRoot(
           onCancelTranslation = playerViewModel::cancelTranslation,
           onDismissTranslation = playerViewModel::dismissTranslationState,
           onSelectTrack = playerViewModel::selectTrack,
-          onImportSrtClick = { importSrtLauncher.launch(arrayOf("*/*")) },
+          onImportSrtClick = { runCatching { importSrtLauncher.launch(arrayOf("*/*")) } },
           onExportSrt = playerViewModel::requestExportSrt,
           onShareSrt = playerViewModel::shareTrackSrt,
           onDeleteTrack = playerViewModel::deleteTrack,
@@ -312,6 +297,7 @@ private fun SubFrameRoot(
           onBottomMarginChange = playerViewModel::updateBottomMargin,
           onPlaybackSpeedChange = playerViewModel::updatePlaybackSpeed,
           onTranscriptionModeChange = playerViewModel::updateTranscriptionMode,
+          onRemoveMusicForSttChange = playerViewModel::updateRemoveMusicForStt,
           onVideoDecoderModeChange = playerViewModel::updateVideoDecoderMode,
           onVolumeBoostChange = playerViewModel::updateVolumeBoostPercent,
           onBackgroundAudioChange = playerViewModel::updateBackgroundAudioEnabled,
@@ -328,10 +314,12 @@ private fun SubFrameRoot(
           onLibraryDisplayModeChange = libraryViewModel::setLibraryDisplayMode,
           onQuickFilterChange = libraryViewModel::setQuickFilter,
           onRequestVideoPermission = {
-            videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
+            runCatching {
+              videoPermissionLauncher.launch(MediaLibraryRepository.requiredVideoPermission())
+            }
           },
-          onAddFolderClick = { openFolderLauncher.launch(null) },
-          onOpenVideoClick = { openVideoLauncher.launch(arrayOf("video/*")) },
+          onAddFolderClick = { runCatching { openFolderLauncher.launch(null) } },
+          onOpenVideoClick = { runCatching { openVideoLauncher.launch(arrayOf("video/*")) } },
           onOpenRootFolder = { folder ->
             if (folder.uri in libraryUiState.prefs.lockedFolderUris && libraryUiState.prefs.hasPin) {
               requestProtectedAction(
@@ -393,7 +381,6 @@ private fun SubFrameRoot(
           onOpenLanguages = { overlay = RootOverlay.Languages(LanguagesSheetTab.SPEECH) },
           onOpenSettings = { overlay = RootOverlay.Settings }
         )
-      }
     }
   }
 
@@ -414,7 +401,9 @@ private fun SubFrameRoot(
         onDownloadLanguage = libraryViewModel::downloadLanguage,
         onCancelDownload = libraryViewModel::cancelLanguageDownload,
         onUnpackSavedLanguage = libraryViewModel::unpackSavedLanguage,
-        onRestoreFromZipClick = { restoreLangZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+        onRestoreFromZipClick = {
+          runCatching { restoreLangZipLauncher.launch(arrayOf("application/zip", "*/*")) }
+        },
         onDeleteLanguage = libraryViewModel::deleteLanguage,
         onSelectTranslateLanguage = {
           libraryViewModel.selectTranslateLanguage(it)
@@ -422,6 +411,11 @@ private fun SubFrameRoot(
         },
         onDownloadTranslateLanguage = libraryViewModel::downloadTranslateLanguage,
         onCancelTranslateDownload = libraryViewModel::cancelTranslateDownload,
+        onBackupTranslateLanguage = libraryViewModel::backupTranslateLanguage,
+        onRestoreSavedTranslateLanguage = libraryViewModel::restoreSavedTranslateLanguage,
+        onRestoreTranslateFromZipClick = {
+          runCatching { restoreTranslateZipLauncher.launch(arrayOf("application/zip", "*/*")) }
+        },
         onDeleteTranslateLanguage = libraryViewModel::deleteTranslateLanguage,
         onDismiss = { overlay = RootOverlay.None }
       )
@@ -434,9 +428,19 @@ private fun SubFrameRoot(
         updateCheckState = updateCheckState,
         onRefreshStorageOverview = libraryViewModel::refreshStorageOverview,
         onClearThumbnailCache = libraryViewModel::clearThumbnailCache,
-        onAppLanguageChange = libraryViewModel::updateAppLanguage,
+        onAppLanguageChange = { lang ->
+          overlay = RootOverlay.None
+          LocalePrefs.saveLanguage(activity, lang)
+          libraryViewModel.updateAppLanguage(lang)
+          if (lang != activeLocale) {
+            activity.window.decorView.post {
+              runCatching { activity.recreate() }
+            }
+          }
+        },
         onVideoDecoderModeChange = libraryViewModel::updateVideoDecoderMode,
         onTranscriptionModeChange = libraryViewModel::updateTranscriptionMode,
+        onRemoveMusicForSttChange = libraryViewModel::updateRemoveMusicForStt,
         onVolumeBoostChange = libraryViewModel::updateVolumeBoostPercent,
         onSetOrChangePinClick = { pinPrompt = PinPromptState.SetNew() },
         onRemovePinClick = { pinPrompt = PinPromptState.RemovePin },
